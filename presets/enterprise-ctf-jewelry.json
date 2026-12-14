@@ -1,0 +1,267 @@
+{
+  "id": "enterprise_retail_jewelry_ctf_v1",
+  "name": "周大福珠宝集团 · 多角色 AI 情报标杆模板",
+  "version": "1.0.0",
+  "industry": "黄金珠宝与多品牌零售集团",
+  "description": "面向大型多品牌珠宝零售集团的 3 步快速装配模板：含 3 个必选角色（战略董办、品牌内容营销、产品研发供应链）+ 1 个可选角色（门店与电商/直播运营），支持 5 秒替换核心实体词、复用共享事实底座免重爬，以及演示单群/生产分群飞书推送。",
+  "tenant": {
+    "defaultName": "周大福珠宝集团",
+    "defaultSlug": "ctf-jewellery-group",
+    "primaryEntity": "周大福",
+    "type": "conglomerate",
+    "deployMode": "private",
+    "description": "覆盖周大福多品牌矩阵的集团级多角色 AI 情报工作台：共享事实底座 + 策略继承 + 一鱼多吃角色解读"
+  },
+  "sharedSources": [
+    {
+      "name": "AIHOT Public Items API",
+      "url": "https://aihot.news/api/v1/items?limit=50",
+      "connectorType": "api",
+      "category": "AI精选聚合",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "全球 AI 热点实时精选，供各业务线复用共享事实底座"
+    },
+    {
+      "name": "OpenAI Official News",
+      "url": "https://openai.com/news/rss.xml",
+      "connectorType": "rss",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "追踪多模态音视频理解、企业 API 定价与安全合规更新"
+    },
+    {
+      "name": "Google DeepMind Blog",
+      "url": "https://deepmind.google/blog/rss.xml",
+      "connectorType": "rss",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "追踪 Gemini 与高精度图像编辑多模态能力进展"
+    },
+    {
+      "name": "Black Forest Labs Blog",
+      "url": "https://bfl.ai/blog",
+      "connectorType": "web",
+      "category": "多模态与创意生成",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "跟踪 FLUX 多参考生视频与商品一致性表现"
+    },
+    {
+      "name": "量子位 QbitAI",
+      "url": "https://www.qbitai.com/feed",
+      "connectorType": "rss",
+      "category": "中文AI媒体",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "国内 AI 零售落地与中文多模态产业动态"
+    },
+    {
+      "name": "周大福珠宝集团官方新闻中心",
+      "url": "https://www.ctfjewellerygroup.com/en/Media/news/",
+      "connectorType": "web",
+      "category": "集团官方动态",
+      "tier": 1,
+      "scope": "tenant",
+      "enabled": true,
+      "notes": "集团公开业绩披露、品牌转型与数字化战略一手源（集团内共享继承）"
+    }
+  ],
+  "roles": [
+    {
+      "key": "hq-strategy",
+      "name": "集团战略与董办",
+      "code": "CTF-HQ",
+      "roleType": "hq",
+      "parentRoleKey": null,
+      "inheritParentPolicies": false,
+      "description": "【必选】集团顶层战略与治理视角：金价与宏观政策、业绩与估值、竞品战略、AI 数字化试点优先级及品牌红线总控",
+      "required": true,
+      "defaultSelected": true,
+      "lens": {
+        "name": "集团战略、资本与风控全局滤镜",
+        "description": "高管每日必看：宏观贵金属定价、竞品单店坪效、高 ROI 企业 AI 试点优先级及周大福品牌合规红线",
+        "keywords": ["金价", "黄金", "周大福", "老铺黄金", "周生生", "港股", "毛利率", "库存周转", "数字化", "AI Agent", "消费政策", "大湾区"],
+        "entities": ["周大福", "CHOW TAI FOOK", "HEARTS ON FIRE", "老铺黄金", "周生生", "OpenAI", "DeepMind", "上海黄金交易所"],
+        "redlineKeywords": ["投诉", "热搜", "监管处罚", "克重争议", "一口价争议", "假货", "质检不合格", "数据泄露"],
+        "tier1Threshold": 58,
+        "tier2Threshold": 72,
+        "tier3Threshold": 78,
+        "promptStandard": "高度重视一手公告、财报数据、贵金属行情与经原始来源核实的可用 AI 能力；对未经证实的收益推断保持克制。",
+        "perspectivePrompt": "站在周大福集团战略与董办视角，输出：1）对营收/毛利/库存周转或治理合规的影响；2）2-4周可控试点建议或风控动作。",
+        "alphaGlobalHeat": 0.35,
+        "betaRelevance": 0.65
+      },
+      "sources": [
+        {
+          "name": "港交所披露易 · 珠宝消费同行公告",
+          "url": "https://www.hkexnews.hk/",
+          "connectorType": "web",
+          "category": "资本与竞品",
+          "tier": 1,
+          "scope": "org",
+          "enabled": true,
+          "notes": "监控上市珠宝同行业绩与重大事项公告"
+        }
+      ],
+      "pushPlaceholders": [
+        {
+          "platform": "feishu",
+          "name": "周大福战略与董办 · 飞书高管早报群",
+          "webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/demo-replace-ctf-hq",
+          "enabled": true,
+          "pushDaily": true,
+          "pushRedline": true
+        }
+      ]
+    },
+    {
+      "key": "brand-marketing",
+      "name": "品牌与内容营销",
+      "code": "CTF-BRAND",
+      "roleType": "division",
+      "parentRoleKey": "hq-strategy",
+      "inheritParentPolicies": true,
+      "description": "【必选】聚焦 GenAI 珠宝创意中心、多参考视频生成、IP 联名、小红书/抖音爆款趋势及品牌口碑红线预警",
+      "required": true,
+      "defaultSelected": true,
+      "lens": {
+        "name": "品牌营销、GenAI 创意与社媒口碑滤镜",
+        "description": "跟踪图像/视频生成新工具对周大福创意短片的赋能，以及年轻客群审美与负面口碑预警",
+        "keywords": ["小红书", "抖音", "爆款", "古法金", "轻克重", "联名", "IP", "视频生成", "图像编辑", "FLUX", "Z世代", "周大福"],
+        "entities": ["周大福", "ENZO", "MONOLOGUE", "老铺黄金", "BFL", "OpenAI", "DeepMind", "小红书"],
+        "redlineKeywords": ["避雷", "克重争议", "一口价争议", "售后投诉", "商标侵权"],
+        "tier1Threshold": 60,
+        "tier2Threshold": 72,
+        "tier3Threshold": 76,
+        "promptStandard": "优先捕获与珠宝视觉创意短片、IP联名、轻克重爆款直接相关的可用工具与一线消费舆情；强调商品细节不漂移与人工复核。",
+        "perspectivePrompt": "站在周大福品牌与内容营销视角，给出：1）对创意短片制作或传播声量的影响；2）可执行的小规模概念验证或公关口径建议。",
+        "alphaGlobalHeat": 0.3,
+        "betaRelevance": 0.7
+      },
+      "sources": [
+        {
+          "name": "小红书黄金饰品与爆款口碑桥接器",
+          "url": "bridge://social/xiaohongshu?topic=古法金,轻克重,周大福,避雷",
+          "connectorType": "social_bridge",
+          "category": "社媒舆情",
+          "tier": 3,
+          "scope": "org",
+          "enabled": true,
+          "notes": "社媒扩展点占位：对接合规第三方社媒采集插件后自动注入"
+        }
+      ],
+      "pushPlaceholders": [
+        {
+          "platform": "feishu",
+          "name": "周大福品牌与内容营销 · 飞书情报群",
+          "webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/demo-replace-ctf-brand",
+          "enabled": true,
+          "pushDaily": true,
+          "pushRedline": true
+        }
+      ]
+    },
+    {
+      "key": "rd-supply-chain",
+      "name": "产品研发与供应链/技术中心",
+      "code": "CTF-RD",
+      "roleType": "department",
+      "parentRoleKey": "hq-strategy",
+      "inheritParentPolicies": true,
+      "description": "【必选】聚焦古法金/硬足金轻克重工艺创新、库存周转天数预测、原料供应链、以及内部 AI Agent 平台架构演进",
+      "required": true,
+      "defaultSelected": true,
+      "lens": {
+        "name": "珠宝工艺、供应链与 AI 技术中心滤镜",
+        "description": "关注黄金制造工艺突破、轻量化克重结构、时序预测库存优化、开源推理降本与企业 Agent 平台安全",
+        "keywords": ["古法金", "硬足金", "轻克重", "工艺", "供应链", "库存", "周转", "预测", "Chronos", "质检", "Agent", "MCP", "开源", "周大福"],
+        "entities": ["周大福", "古法工艺", "硬足金", "Amazon Science", "OpenRouter", "Hugging Face", "Qwen", "DeepSeek"],
+        "redlineKeywords": ["环保限产", "原料断供", "专利侵权", "批次质检异常", "供应链投毒"],
+        "tier1Threshold": 58,
+        "tier2Threshold": 72,
+        "tier3Threshold": 78,
+        "promptStandard": "重点关注材料工艺、库存预测模型、制造质检 AI、Agent Harness 降本及供应链安全；过滤泛营销软文。",
+        "perspectivePrompt": "站在周大福产品研发与供应链/技术中心视角，输出：1）对工艺/库存/技术架构的影响；2）研发排期或技术 PoC 建议。",
+        "alphaGlobalHeat": 0.25,
+        "betaRelevance": 0.75
+      },
+      "sources": [
+        {
+          "name": "企业供应链与水贝工艺指数接口 (Internal)",
+          "url": "https://api.internal.ctf-demo/shuibei-craft-index",
+          "connectorType": "internal",
+          "category": "工艺与供应链",
+          "tier": 1,
+          "scope": "org",
+          "enabled": true,
+          "notes": "私有化部署后指向集团内网 ERP/供应链数据接口，数据严格隔离"
+        }
+      ],
+      "pushPlaceholders": [
+        {
+          "platform": "feishu",
+          "name": "周大福产品研发与供应链 · 飞书情报群",
+          "webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/demo-replace-ctf-rd",
+          "enabled": true,
+          "pushDaily": true,
+          "pushRedline": true
+        }
+      ]
+    },
+    {
+      "key": "store-ecom-live",
+      "name": "门店与电商/直播运营",
+      "code": "CTF-LIVE",
+      "roleType": "department",
+      "parentRoleKey": "hq-strategy",
+      "inheritParentPolicies": true,
+      "description": "【可选】聚焦直营与加盟门店导购提效、AI 直播与录播内容质检（音视频多模态）、大促转化与一线合规话术",
+      "required": false,
+      "defaultSelected": false,
+      "lens": {
+        "name": "门店运营、电商与 AI 直播质检滤镜",
+        "description": "追踪原生音视频理解模型对周大福 AI 直播录播质检的应用、门店 AI 导购工具及电商克重合规舆情",
+        "keywords": ["直播", "录播质检", "音频理解", "视频理解", "门店", "电商", "导购", "转化率", "客单价", "会员", "一口价", "周大福"],
+        "entities": ["周大福", "OpenAI", "GPT", "抖音", "天猫", "小红书", "微信小程序"],
+        "redlineKeywords": ["直播间翻车", "克重争议", "一口价争议", "虚假宣传", "消协提示"],
+        "tier1Threshold": 60,
+        "tier2Threshold": 72,
+        "tier3Threshold": 76,
+        "promptStandard": "优先筛选可用于录播内容审核、门店导购辅助和电商合规排查的可用多模态 API 与零售案例；严格限制顾客识别与自动员工考核。",
+        "perspectivePrompt": "站在周大福门店与电商/直播运营视角，给出：1）对直播质检/门店转化的实际价值；2）使用模拟素材的小范围验证步骤与合规红线。",
+        "alphaGlobalHeat": 0.3,
+        "betaRelevance": 0.7
+      },
+      "sources": [
+        {
+          "name": "抖音珠宝直播间热度与合规雷达桥接器",
+          "url": "bridge://social/douyin?topic=足金直播,轻克重金饰,周大福",
+          "connectorType": "social_bridge",
+          "category": "直播与电商",
+          "tier": 3,
+          "scope": "org",
+          "enabled": true,
+          "notes": "社媒扩展点占位：对接合规直播监测插件后自动注入"
+        }
+      ],
+      "pushPlaceholders": [
+        {
+          "platform": "feishu",
+          "name": "周大福门店与电商直播 · 飞书运营群",
+          "webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/demo-replace-ctf-live",
+          "enabled": true,
+          "pushDaily": true,
+          "pushRedline": true
+        }
+      ]
+    }
+  ]
+}

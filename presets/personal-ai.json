@@ -1,0 +1,255 @@
+{
+  "id": "personal_ai_radar_v1",
+  "name": "个人 AI 热点情报站 (20 实测信源包)",
+  "version": "1.0.0",
+  "industry": "AI 科技与个人投研",
+  "description": "开箱即用的纯净个人 AI 情报站：内置 20 个实测 200 OK 的一手官方 + 聚合社区 + 中文 AI 信源（Tier 1 门槛 60 分 / Tier 2 门槛 76 分），支持每日飞书 5 段式早报推送。",
+  "tenant": {
+    "defaultName": "我的个人 AI 情报站",
+    "defaultSlug": "personal-ai-radar",
+    "primaryEntity": "AI",
+    "type": "personal",
+    "deployMode": "saas",
+    "description": "纯净零干扰个人 AI 前沿追踪台：去重聚簇、分级门槛、每日自动推送飞书 5 段式卡片"
+  },
+  "sharedSources": [
+    {
+      "name": "OpenAI Official News",
+      "url": "https://openai.com/news/rss.xml",
+      "connectorType": "rss",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：OpenAI 模型发布与 API 定价变更公告（大体积 RSS ~887KB）"
+    },
+    {
+      "name": "Claude Platform Release Notes",
+      "url": "https://platform.claude.com/docs/en/release-notes/feed.xml",
+      "connectorType": "rss",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：Claude 平台与 API 能力迭代日志"
+    },
+    {
+      "name": "Anthropic Newsroom",
+      "url": "https://www.anthropic.com/news",
+      "connectorType": "web",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：Anthropic 官方新闻室（通用网页抓取）"
+    },
+    {
+      "name": "Google DeepMind Blog",
+      "url": "https://deepmind.google/blog/rss.xml",
+      "connectorType": "rss",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：Google DeepMind 前沿模型与研究博客"
+    },
+    {
+      "name": "Google AI Official Blog",
+      "url": "https://blog.google/innovation-and-ai/technology/ai/rss/",
+      "connectorType": "rss",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：Google AI 产品与技术官方博客"
+    },
+    {
+      "name": "Gemini API Release Notes",
+      "url": "https://aistudio.google.com/docs/changelog",
+      "connectorType": "web",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：Google AI Studio / Gemini API 变更日志（网页提取）"
+    },
+    {
+      "name": "Qwen Official Research Blog",
+      "url": "https://qwen.ai/research/rss",
+      "connectorType": "rss",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：通义千问 Qwen 官方研究与开源模型博客"
+    },
+    {
+      "name": "DeepSeek API Change Log",
+      "url": "https://api-docs.deepseek.com/updates/",
+      "connectorType": "web",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：DeepSeek API 更新日志（网页提取）"
+    },
+    {
+      "name": "Mistral AI Official News",
+      "url": "https://mistral.ai/news/rss",
+      "connectorType": "rss",
+      "category": "AI官方一手",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：Mistral AI 官方新闻（text/plain 宽松 RSS 解析）"
+    },
+    {
+      "name": "Black Forest Labs Blog",
+      "url": "https://bfl.ai/blog",
+      "connectorType": "web",
+      "category": "多模态与创意生成",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 1 官方一手：BFL 官方博客，追踪 FLUX 图像/视频生成（网页抓取）"
+    },
+    {
+      "name": "AIHOT Public Items API",
+      "url": "https://aihot.news/api/v1/items?limit=50",
+      "connectorType": "api",
+      "category": "AI精选聚合",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 聚合源：AIHOT 公开精选 JSON API（gzip/br 压缩头）"
+    },
+    {
+      "name": "AIHOT Daily Digest RSS",
+      "url": "https://aihot.news/feed/daily.xml",
+      "connectorType": "rss",
+      "category": "AI精选聚合",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 聚合源：AIHOT 每日 08:00 精编日报 RSS"
+    },
+    {
+      "name": "Hugging Face Blog",
+      "url": "https://huggingface.co/blog/feed.xml",
+      "connectorType": "rss",
+      "category": "开源社区",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 社区源：开源模型权重与工程实践博客"
+    },
+    {
+      "name": "Hugging Face Daily Papers API",
+      "url": "https://huggingface.co/api/daily_papers",
+      "connectorType": "api",
+      "category": "AI前沿论文",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 社区源：Hugging Face 每日精选论文 JSON API"
+    },
+    {
+      "name": "Hacker News High-Signal API",
+      "url": "https://hn.algolia.com/api/v1/search_by_date?tags=story&numericFilters=points>50",
+      "connectorType": "api",
+      "category": "极客社区",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 社区源：HN Algolia 高赞（points>50）技术讨论 JSON API"
+    },
+    {
+      "name": "GitHub Trending Daily RSS",
+      "url": "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml",
+      "connectorType": "rss",
+      "category": "开源社区",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 社区源：每日 GitHub Trending 开源项目 RSS"
+    },
+    {
+      "name": "Simon Willison's Weblog",
+      "url": "https://simonwillison.net/atom/everything/",
+      "connectorType": "rss",
+      "category": "AI工程洞察",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 社区源：一线 AI 工程师深度实测与工具拆解 Atom 源"
+    },
+    {
+      "name": "OpenRouter Blog",
+      "url": "https://openrouter.ai/blog/feed.xml",
+      "connectorType": "rss",
+      "category": "AI工程洞察",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 社区源：模型路由、Agent Harness 与 Token 优化 RSS"
+    },
+    {
+      "name": "量子位 QbitAI",
+      "url": "https://www.qbitai.com/feed",
+      "connectorType": "rss",
+      "category": "中文AI媒体",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 中文媒体：国内 AI 产业与模型动态 RSS"
+    },
+    {
+      "name": "InfoQ 中文",
+      "url": "https://www.infoq.cn/feed",
+      "connectorType": "rss",
+      "category": "中文技术媒体",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "notes": "Tier 2 中文媒体：企业级架构、大模型工程落地与研发实践 RSS"
+    }
+  ],
+  "roles": [
+    {
+      "key": "personal-researcher",
+      "name": "个人主工作台 · AI 热点雷达",
+      "code": "PERSONAL-AI",
+      "roleType": "personal",
+      "parentRoleKey": null,
+      "inheritParentPolicies": false,
+      "description": "面向个人开发者、产品经理与独立研究员的纯净 AI 情报视角",
+      "required": true,
+      "defaultSelected": true,
+      "lens": {
+        "name": "个人 AI 实战与模型前沿滤镜",
+        "description": "Tier 1 官方一手门槛 60 分、Tier 2 聚合社区门槛 76 分；过滤营销水文，聚焦模型发布、多模态、Agent 与工程实践",
+        "keywords": ["AI", "Agent", "大模型", "开源", "MCP", "多模态", "推理", "视频生成", "音频", "FLUX", "Claude", "Gemini", "DeepSeek", "Qwen", "Mistral", "API", "Harness"],
+        "entities": ["OpenAI", "Anthropic", "DeepMind", "Google", "Qwen", "DeepSeek", "Mistral", "BFL", "OpenRouter", "Hugging Face"],
+        "redlineKeywords": ["重大安全漏洞", "API停服", "开源协议变更", "供应链投毒"],
+        "tier1Threshold": 60,
+        "tier2Threshold": 76,
+        "tier3Threshold": 80,
+        "promptStandard": "优先收录一手官方博客、可用 API/开源权重发布与可复现工程基准；过滤无实证炒作与二手搬运。",
+        "perspectivePrompt": "用“成熟度标签 + 一句话核心事实 + 对个人构建者/产品的可执行建议”输出简明解读。",
+        "alphaGlobalHeat": 0.45,
+        "betaRelevance": 0.55
+      },
+      "sources": [],
+      "pushPlaceholders": [
+        {
+          "platform": "feishu",
+          "name": "个人飞书每日 AI 早报机器人",
+          "webhookUrl": "https://open.feishu.cn/open-apis/bot/v2/hook/demo-replace-with-your-token",
+          "enabled": true,
+          "pushDaily": true,
+          "pushRedline": true
+        }
+      ]
+    }
+  ]
+}

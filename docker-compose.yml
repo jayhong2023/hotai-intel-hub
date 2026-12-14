@@ -12,6 +12,11 @@ services:
       - DEPLOY_MODE=private
       - PORT=3001
       - DB_PATH=/app/data/hotai.db
+      - PUBLIC_WEB_URL=${PUBLIC_WEB_URL:-http://127.0.0.1:3001}
+      - SCHEDULER_ENABLED=${SCHEDULER_ENABLED:-true}
+      - SCHEDULER_CRAWL_INTERVAL_MINUTES=${SCHEDULER_CRAWL_INTERVAL_MINUTES:-60}
+      - SCHEDULER_DAILY_PUSH_TIME=${SCHEDULER_DAILY_PUSH_TIME:-08:30}
+      - SCHEDULER_TIMEZONE=${SCHEDULER_TIMEZONE:-Asia/Shanghai}
       # 可切换为集团内网部署的 vLLM / Ollama / DeepSeek / 通义千问 OpenAI 兼容网关
       - LLM_API_KEY=${LLM_API_KEY:-}
       - LLM_BASE_URL=${LLM_BASE_URL:-https://api.deepseek.com/v1}

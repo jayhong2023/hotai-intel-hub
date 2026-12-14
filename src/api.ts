@@ -5,8 +5,15 @@ import type {
   Source,
   EnrichedEvent,
   PushChannel,
+  PushDeliveryMode,
+  PushMode,
   CopilotSuggestion,
   LlmStatus,
+  SchedulerConfig,
+  SchedulerRuntime,
+  SchedulerLog,
+  WorkspaceModeState,
+  PresetTemplate,
 } from './types';
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -27,8 +34,22 @@ export const api = {
       tenants: Tenant[];
       organizations: Organization[];
       llm: LlmStatus;
+      workspaceMode: WorkspaceModeState;
+      scheduler: { config: SchedulerConfig; runtime: SchedulerRuntime };
       deployMode: string;
     }>('/api/bootstrap'),
+
+  getWorkspaceMode: () => request<WorkspaceModeState>('/api/workspace/mode'),
+
+  enablePersonalPureMode: () =>
+    request<{ ok: boolean; workspaceMode: WorkspaceModeState }>('/api/workspace/personal-pure', {
+      method: 'POST',
+    }),
+
+  loadDemoWorkspace: () =>
+    request<{ ok: boolean; workspaceMode: WorkspaceModeState }>('/api/workspace/load-demo', {
+      method: 'POST',
+    }),
 
   createTenant: (body: { name: string; type: 'personal' | 'org' | 'conglomerate'; description?: string; deployMode?: 'saas' | 'private' }) =>
     request<{ tenantId: string; orgId: string; lensId: string }>('/api/tenants', {
@@ -38,6 +59,45 @@ export const api = {
 
   createOrg: (body: { tenantId: string; parentId?: string | null; name: string; roleType: 'division' | 'department'; description?: string; keywords?: string[] }) =>
     request<{ orgId: string; lensId: string }>('/api/organizations', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getPresets: () => request<{ presets: PresetTemplate[] }>('/api/presets'),
+
+  importPreset: (rawPreset: unknown) =>
+    request<{ ok: boolean; preset?: PresetTemplate; errors?: string[] }>('/api/presets/import', {
+      method: 'POST',
+      body: JSON.stringify(rawPreset),
+    }),
+
+  applyPreset: (body: {
+    presetId: string;
+    tenantName?: string;
+    tenantSlug?: string;
+    deployMode?: 'saas' | 'private';
+    selectedRoleKeys?: string[];
+    entityReplacement?: string;
+    rolePushEnabled?: Record<string, boolean>;
+    pushDeliveryMode?: PushDeliveryMode;
+    demoWebhookUrl?: string;
+    demoSecret?: string;
+    roleWebhooks?: Record<string, { webhookUrl?: string; secret?: string }>;
+  }) =>
+    request<{
+      ok: boolean;
+      presetId: string;
+      tenant: Tenant;
+      organizations: Organization[];
+      lensesCreated: number;
+      sourcesCreated: number;
+      pushChannelsCreated: number;
+      rootOrgId: string;
+      entityApplied: string | null;
+      pushDeliveryMode: PushDeliveryMode;
+      reusedFactEventsCount: number;
+      perspectivesGenerated: number;
+    }>('/api/presets/apply', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -111,10 +171,79 @@ export const api = {
       itemsFetched: number;
       articlesAccepted: number;
       eventsUpdatedOrCreated: number;
-      details: Array<{ sourceId: string; name: string; status: string; fetched: number; accepted: number }>;
+      errorCount: number;
+      details: Array<{
+        sourceId: string;
+        name: string;
+        connectorType: string;
+        status: string;
+        error?: string;
+        durationMs: number;
+        fetched: number;
+        accepted: number;
+        sampleTitles: string[];
+      }>;
     }>(`/api/orgs/${orgId}/ingest`, {
       method: 'POST',
       body: JSON.stringify({ sourceId }),
+    }),
+
+  getScheduler: () =>
+    request<{
+      config: SchedulerConfig;
+      runtime: SchedulerRuntime;
+      logs: SchedulerLog[];
+    }>('/api/scheduler'),
+
+  updateScheduler: (body: {
+    enabled?: boolean;
+    crawlIntervalMinutes?: number;
+    dailyPushEnabled?: boolean;
+    dailyPushTime?: string;
+    timezone?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      config: SchedulerConfig;
+      runtime: SchedulerRuntime;
+      logs: SchedulerLog[];
+    }>('/api/scheduler', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  triggerSchedulerCrawl: (orgId?: string) =>
+    request<{
+      ok: boolean;
+      skipped?: boolean;
+      summary: string;
+      log: SchedulerLog;
+    }>('/api/scheduler/trigger-crawl', {
+      method: 'POST',
+      body: JSON.stringify({ orgId }),
+    }),
+
+  triggerSchedulerPush: (body: { mode?: PushMode; orgId?: string; channelId?: string }) =>
+    request<{
+      ok: boolean;
+      skipped?: boolean;
+      mode: 'dry-run' | 'live';
+      summary: string;
+      log: SchedulerLog;
+      results: Array<{
+        channelId: string;
+        channelName: string;
+        orgId: string;
+        orgName: string;
+        platform: string;
+        ok: boolean;
+        signed: boolean;
+        statusText: string;
+        payload?: Record<string, unknown>;
+      }>;
+    }>('/api/scheduler/trigger-push', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 
   getPushCenter: (orgId: string) =>
@@ -131,8 +260,11 @@ export const api = {
       }>;
     }>(`/api/orgs/${orgId}/push-channels`),
 
-  savePushChannel: (orgId: string, body: Partial<PushChannel>) =>
-    request<{ ok: boolean; id: string }>(`/api/orgs/${orgId}/push-channels`, {
+  savePushChannel: (
+    orgId: string,
+    body: Partial<PushChannel> & { secret?: string; clearSecret?: boolean }
+  ) =>
+    request<{ ok: boolean; id: string; channel?: PushChannel }>(`/api/orgs/${orgId}/push-channels`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -140,11 +272,21 @@ export const api = {
   deletePushChannel: (id: string) =>
     request<{ ok: boolean }>(`/api/push-channels/${id}`, { method: 'DELETE' }),
 
-  sendPush: (orgId: string, channelId: string, mode: 'preview' | 'live') =>
+  sendPush: (orgId: string, channelId: string, mode: PushMode) =>
     request<{
       ok: boolean;
-      mode: 'preview' | 'live';
+      mode: 'dry-run' | 'live';
       statusText: string;
+      signed: boolean;
+      timestamp?: string;
+      deliveryMode: PushDeliveryMode;
+      validation: {
+        webhookConfigured: boolean;
+        isPlaceholderUrl: boolean;
+        signatureReady: boolean;
+        cardValid: boolean;
+        hasFiveSections: boolean;
+      };
       payload: Record<string, unknown>;
       markdown: string;
     }>(`/api/orgs/${orgId}/push-channels/${channelId}/send`, {

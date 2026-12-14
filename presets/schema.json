@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hotai.local/schemas/preset.schema.json",
+  "title": "HotAI Intel Hub Declarative Preset Schema",
+  "description": "Declarative configuration template for provisioning a Tenant, hierarchical Organizations/Roles, Lenses, inherited & role-specific Sources, and Feishu/WeCom push placeholders in one transaction.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name", "version", "industry", "description", "tenant", "sharedSources", "roles"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-_]{1,63}$",
+      "description": "Unique preset slug identifier."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 120
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "industry": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 80
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 600
+    },
+    "tenant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defaultName", "defaultSlug", "type", "deployMode", "description"],
+      "properties": {
+        "defaultName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "defaultSlug": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,48}$" },
+        "primaryEntity": { "type": "string", "maxLength": 80 },
+        "type": { "type": "string", "enum": ["personal", "org", "conglomerate"] },
+        "deployMode": { "type": "string", "enum": ["saas", "private"] },
+        "description": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "sharedSources": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/sourceSpec" }
+    },
+    "roles": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/roleSpec" }
+    }
+  },
+  "$defs": {
+    "sourceSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "url", "connectorType", "category", "tier"],
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "url": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "connectorType": { "type": "string", "enum": ["rss", "web", "api", "social_bridge", "internal"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "tier": { "type": "integer", "enum": [1, 2, 3] },
+        "scope": { "type": "string", "enum": ["global", "tenant", "org"] },
+        "enabled": { "type": "boolean", "default": true },
+        "notes": { "type": "string", "maxLength": 400 }
+      }
+    },
+    "pushPlaceholder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["platform", "name", "webhookUrl"],
+      "properties": {
+        "platform": { "type": "string", "enum": ["feishu", "wecom", "webhook"] },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "webhookUrl": { "type": "string", "maxLength": 500 },
+        "enabled": { "type": "boolean", "default": true },
+        "pushDaily": { "type": "boolean", "default": true },
+        "pushRedline": { "type": "boolean", "default": true }
+      }
+    },
+    "lensSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "description",
+        "keywords",
+        "entities",
+        "redlineKeywords",
+        "tier1Threshold",
+        "tier2Threshold",
+        "tier3Threshold",
+        "promptStandard",
+        "perspectivePrompt",
+        "alphaGlobalHeat",
+        "betaRelevance"
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 500 },
+        "keywords": { "type": "array", "items": { "type": "string" } },
+        "entities": { "type": "array", "items": { "type": "string" } },
+        "redlineKeywords": { "type": "array", "items": { "type": "string" } },
+        "tier1Threshold": { "type": "number", "minimum": 0, "maximum": 100 },
+        "tier2Threshold": { "type": "number", "minimum": 0, "maximum": 100 },
+        "tier3Threshold": { "type": "number", "minimum": 0, "maximum": 100 },
+        "promptStandard": { "type": "string", "minLength": 4, "maxLength": 1200 },
+        "perspectivePrompt": { "type": "string", "minLength": 4, "maxLength": 1200 },
+        "alphaGlobalHeat": { "type": "number", "minimum": 0, "maximum": 1 },
+        "betaRelevance": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "roleSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "name",
+        "code",
+        "roleType",
+        "parentRoleKey",
+        "inheritParentPolicies",
+        "description",
+        "lens",
+        "sources",
+        "pushPlaceholders"
+      ],
+      "properties": {
+        "key": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-_]{1,48}$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "roleType": { "type": "string", "enum": ["personal", "hq", "division", "department"] },
+        "parentRoleKey": { "type": ["string", "null"] },
+        "inheritParentPolicies": { "type": "boolean" },
+        "description": { "type": "string", "maxLength": 500 },
+        "required": { "type": "boolean", "default": false },
+        "defaultSelected": { "type": "boolean", "default": true },
+        "lens": { "$ref": "#/$defs/lensSpec" },
+        "sources": { "type": "array", "items": { "$ref": "#/$defs/sourceSpec" } },
+        "pushPlaceholders": { "type": "array", "items": { "$ref": "#/$defs/pushPlaceholder" } }
+      }
+    }
+  }
+}

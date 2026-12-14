@@ -2,6 +2,8 @@ export type TenantType = 'personal' | 'org' | 'conglomerate';
 export type OrgRoleType = 'personal' | 'hq' | 'division' | 'department';
 export type ConnectorType = 'rss' | 'web' | 'api' | 'social_bridge' | 'internal';
 export type PushPlatform = 'wecom' | 'feishu' | 'webhook';
+export type PushMode = 'dry-run' | 'preview' | 'live';
+export type PushDeliveryMode = 'demo_single_group' | 'prod_multi_group';
 
 export interface Tenant {
   id: string;
@@ -123,11 +125,124 @@ export interface PushChannel {
   platform: PushPlatform;
   name: string;
   webhookUrl: string;
+  hasSecret: boolean;
+  maskedSecret: string;
+  deliveryMode: PushDeliveryMode;
+  titlePrefix: string;
   enabled: boolean;
   pushDaily: boolean;
   pushRedline: boolean;
   lastPushedAt: string | null;
   lastPushStatus: string;
+}
+
+export interface PushChannelInternal extends PushChannel {
+  secret: string;
+}
+
+export interface SchedulerConfig {
+  id: string;
+  enabled: boolean;
+  crawlIntervalMinutes: number;
+  dailyPushEnabled: boolean;
+  dailyPushTime: string; // HH:mm in timezone
+  timezone: string; // e.g. Asia/Shanghai
+  lastCrawlAt: string | null;
+  lastCrawlStatus: string;
+  lastPushAt: string | null;
+  lastPushDate: string | null; // YYYY-MM-DD in Asia/Shanghai
+  lastPushStatus: string;
+  lastError: string;
+  updatedAt: string;
+}
+
+export interface SchedulerLog {
+  id: string;
+  jobType: 'crawl' | 'daily_push' | 'manual_crawl' | 'manual_push';
+  triggerSource: 'cron' | 'manual';
+  status: 'ok' | 'partial' | 'error' | 'skipped';
+  summary: string;
+  errorMessage: string;
+  details: Record<string, unknown>;
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface WorkspaceModeState {
+  personalPureMode: boolean;
+  hasDemoTenant: boolean;
+  demoTenantId: string;
+  personalTenantId: string;
+  updatedAt: string;
+}
+
+export interface PresetSourceSpec {
+  name: string;
+  url: string;
+  connectorType: ConnectorType;
+  category: string;
+  tier: 1 | 2 | 3;
+  scope?: 'global' | 'tenant' | 'org';
+  enabled?: boolean;
+  notes?: string;
+}
+
+export interface PresetPushPlaceholder {
+  platform: PushPlatform;
+  name: string;
+  webhookUrl: string;
+  enabled?: boolean;
+  pushDaily?: boolean;
+  pushRedline?: boolean;
+}
+
+export interface PresetLensSpec {
+  name: string;
+  description: string;
+  keywords: string[];
+  entities: string[];
+  redlineKeywords: string[];
+  tier1Threshold: number;
+  tier2Threshold: number;
+  tier3Threshold: number;
+  promptStandard: string;
+  perspectivePrompt: string;
+  alphaGlobalHeat: number;
+  betaRelevance: number;
+}
+
+export interface PresetRoleSpec {
+  key: string;
+  name: string;
+  code: string;
+  roleType: OrgRoleType;
+  parentRoleKey: string | null;
+  inheritParentPolicies: boolean;
+  description: string;
+  required?: boolean;
+  defaultSelected?: boolean;
+  lens: PresetLensSpec;
+  sources: PresetSourceSpec[];
+  pushPlaceholders: PresetPushPlaceholder[];
+}
+
+export interface PresetTemplate {
+  id: string;
+  name: string;
+  version: string;
+  industry: string;
+  description: string;
+  tenant: {
+    defaultName: string;
+    defaultSlug: string;
+    primaryEntity?: string;
+    type: TenantType;
+    deployMode: 'saas' | 'private';
+    description: string;
+  };
+  sharedSources: PresetSourceSpec[];
+  roles: PresetRoleSpec[];
+  builtIn?: boolean;
 }
 
 export interface CopilotSuggestion {

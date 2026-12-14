@@ -10,24 +10,70 @@ import type {
   EventArticle,
   OrgPerspective,
   PushChannel,
+  PushChannelInternal,
+  SchedulerConfig,
+  SchedulerLog,
+  PresetTemplate,
 } from './types.ts';
 
-const DB_PATH = process.env.DB_PATH || path.join(process.cwd(), 'data', 'hotai.db');
-
 let dbInstance: DatabaseSync | null = null;
+let currentDbPath: string | null = null;
+
+function resolveDbPath(): string {
+  return process.env.DB_PATH || path.join(process.cwd(), 'data', 'hotai.db');
+}
 
 export function getDb(): DatabaseSync {
-  if (dbInstance) return dbInstance;
-  const dir = path.dirname(DB_PATH);
+  const targetPath = resolveDbPath();
+  if (dbInstance && currentDbPath === targetPath) return dbInstance;
+  if (dbInstance && currentDbPath !== targetPath) {
+    try {
+      dbInstance.close();
+    } catch {
+      // ignore close errors
+    }
+    dbInstance = null;
+  }
+  const dir = path.dirname(targetPath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const db = new DatabaseSync(DB_PATH);
+  const db = new DatabaseSync(targetPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   initSchema(db);
   dbInstance = db;
+  currentDbPath = targetPath;
   return db;
+}
+
+export function closeDb(): void {
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // ignore
+    }
+    dbInstance = null;
+    currentDbPath = null;
+  }
+}
+
+export function withTransaction<T>(fn: (db: DatabaseSync) => T): T {
+  const db = getDb();
+  db.exec('BEGIN');
+  try {
+    const result = fn(db);
+    db.exec('COMMIT');
+    return result;
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback failure
+    }
+    throw err;
+  }
 }
 
 function initSchema(db: DatabaseSync) {
@@ -138,6 +184,9 @@ function initSchema(db: DatabaseSync) {
       platform TEXT NOT NULL,
       name TEXT NOT NULL,
       webhook_url TEXT NOT NULL,
+      secret TEXT NOT NULL DEFAULT '',
+      delivery_mode TEXT NOT NULL DEFAULT 'prod_multi_group',
+      title_prefix TEXT NOT NULL DEFAULT '',
       enabled INTEGER NOT NULL DEFAULT 1,
       push_daily INTEGER NOT NULL DEFAULT 1,
       push_redline INTEGER NOT NULL DEFAULT 1,
@@ -157,14 +206,123 @@ function initSchema(db: DatabaseSync) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS scheduler_config (
+      id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      crawl_interval_minutes INTEGER NOT NULL DEFAULT 60,
+      daily_push_enabled INTEGER NOT NULL DEFAULT 1,
+      daily_push_time TEXT NOT NULL DEFAULT '08:30',
+      timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+      last_crawl_at TEXT,
+      last_crawl_status TEXT NOT NULL DEFAULT 'never',
+      last_push_at TEXT,
+      last_push_date TEXT,
+      last_push_status TEXT NOT NULL DEFAULT 'never',
+      last_error TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS scheduler_logs (
+      id TEXT PRIMARY KEY,
+      job_type TEXT NOT NULL,
+      trigger_source TEXT NOT NULL,
+      status TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      error_message TEXT NOT NULL DEFAULT '',
+      details_json TEXT NOT NULL DEFAULT '{}',
+      started_at TEXT NOT NULL,
+      finished_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS preset_templates (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      version TEXT NOT NULL DEFAULT '1.0.0',
+      payload_json TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'custom',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_orgs_tenant ON organizations(tenant_id);
     CREATE INDEX IF NOT EXISTS idx_sources_tenant ON sources(tenant_id);
     CREATE INDEX IF NOT EXISTS idx_articles_event ON event_articles(event_id);
     CREATE INDEX IF NOT EXISTS idx_perspectives_org ON org_perspectives(org_id);
+    CREATE INDEX IF NOT EXISTS idx_scheduler_logs_started ON scheduler_logs(started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_push_logs_created ON push_logs(created_at DESC);
   `);
+
+  // Safe migration for pre-existing databases lacking new push_channels columns
+  const pushCols = db.prepare('PRAGMA table_info(push_channels)').all() as Array<{ name: string }>;
+  if (!pushCols.some((c) => c.name === 'secret')) {
+    db.exec("ALTER TABLE push_channels ADD COLUMN secret TEXT NOT NULL DEFAULT '';");
+  }
+  if (!pushCols.some((c) => c.name === 'delivery_mode')) {
+    db.exec("ALTER TABLE push_channels ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'prod_multi_group';");
+  }
+  if (!pushCols.some((c) => c.name === 'title_prefix')) {
+    db.exec("ALTER TABLE push_channels ADD COLUMN title_prefix TEXT NOT NULL DEFAULT '';");
+  }
+
+  // Ensure default scheduler config exists
+  const sched = db.prepare("SELECT id FROM scheduler_config WHERE id = 'default'").get();
+  if (!sched) {
+    const now = new Date().toISOString();
+    const defaultEnabled = process.env.SCHEDULER_ENABLED === 'false' ? 0 : 1;
+    const defaultInterval = Math.max(5, Math.min(1440, Number(process.env.SCHEDULER_CRAWL_INTERVAL_MINUTES || 60)));
+    const defaultPushTime = /^\d{2}:\d{2}$/.test(process.env.SCHEDULER_DAILY_PUSH_TIME || '')
+      ? String(process.env.SCHEDULER_DAILY_PUSH_TIME)
+      : '08:30';
+    const defaultTz = process.env.SCHEDULER_TIMEZONE || 'Asia/Shanghai';
+    db.prepare(`
+      INSERT INTO scheduler_config (
+        id, enabled, crawl_interval_minutes, daily_push_enabled, daily_push_time, timezone,
+        last_crawl_at, last_crawl_status, last_push_at, last_push_date, last_push_status, last_error, updated_at
+      ) VALUES ('default', ?, ?, 1, ?, ?, NULL, 'never', NULL, NULL, 'never', '', ?)
+    `).run(defaultEnabled, defaultInterval, defaultPushTime, defaultTz, now);
+  }
 }
 
-// --- Mappers ---
+export function maskSecret(secret: string): string {
+  if (!secret) return '';
+  if (secret.length <= 6) return '****';
+  return `${secret.slice(0, 2)}****${secret.slice(-2)}`;
+}
+
+// --- App Settings ---
+export function getAppSetting<T>(key: string, fallback: T): T {
+  const db = getDb();
+  const row = db.prepare('SELECT value_json FROM app_settings WHERE key = ?').get(key) as
+    | { value_json: string }
+    | undefined;
+  if (!row) return fallback;
+  try {
+    return JSON.parse(row.value_json) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function setAppSetting<T>(key: string, value: T): string {
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO app_settings (key, value_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_at = excluded.updated_at
+  `).run(key, JSON.stringify(value), now);
+  return now;
+}
+
+// --- Tenants & Organizations ---
 export function listTenants(): Tenant[] {
   const db = getDb();
   const rows = db.prepare('SELECT * FROM tenants ORDER BY created_at ASC').all() as Record<string, unknown>[];
@@ -176,6 +334,20 @@ export function listTenants(): Tenant[] {
     deployMode: r.deploy_mode as Tenant['deployMode'],
     createdAt: String(r.created_at),
   }));
+}
+
+export function getTenant(tenantId: string): Tenant | null {
+  const db = getDb();
+  const r = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId) as Record<string, unknown> | undefined;
+  if (!r) return null;
+  return {
+    id: String(r.id),
+    name: String(r.name),
+    type: r.type as Tenant['type'],
+    description: String(r.description),
+    deployMode: r.deploy_mode as Tenant['deployMode'],
+    createdAt: String(r.created_at),
+  };
 }
 
 export function listOrganizations(tenantId?: string): Organization[] {
@@ -213,6 +385,7 @@ export function getOrganization(orgId: string): Organization | null {
   };
 }
 
+// --- Lenses ---
 export function getLensByOrg(orgId: string): Lens | null {
   const db = getDb();
   const r = db.prepare('SELECT * FROM lenses WHERE org_id = ? LIMIT 1').get(orgId) as Record<string, unknown> | undefined;
@@ -271,6 +444,7 @@ export function updateLens(lens: Lens): void {
   );
 }
 
+// --- Sources ---
 export function listSourcesForOrg(tenantId: string, orgId: string): Source[] {
   const db = getDb();
   const org = getOrganization(orgId);
@@ -345,6 +519,7 @@ export function deleteSource(id: string): void {
   db.prepare('DELETE FROM sources WHERE id = ?').run(id);
 }
 
+// --- Events & Perspectives ---
 export function listEventsWithArticles(tenantScope?: string): EventItem[] {
   const db = getDb();
   const rows = (
@@ -422,19 +597,185 @@ export function listPerspectivesForOrg(orgId: string): OrgPerspective[] {
   }));
 }
 
-export function listPushChannels(orgId: string): PushChannel[] {
-  const db = getDb();
-  const rows = db.prepare('SELECT * FROM push_channels WHERE org_id = ?').all(orgId) as Record<string, unknown>[];
-  return rows.map((r) => ({
+// --- Push Channels (Public masked vs Internal with secret) ---
+function mapPushChannelInternal(r: Record<string, unknown>): PushChannelInternal {
+  const secret = String(r.secret || '');
+  return {
     id: String(r.id),
     orgId: String(r.org_id),
     platform: r.platform as PushChannel['platform'],
     name: String(r.name),
     webhookUrl: String(r.webhook_url),
+    hasSecret: secret.length > 0,
+    maskedSecret: maskSecret(secret),
+    secret,
+    deliveryMode: (r.delivery_mode === 'demo_single_group' ? 'demo_single_group' : 'prod_multi_group'),
+    titlePrefix: String(r.title_prefix || ''),
     enabled: Boolean(r.enabled),
     pushDaily: Boolean(r.push_daily),
     pushRedline: Boolean(r.push_redline),
     lastPushedAt: r.last_pushed_at ? String(r.last_pushed_at) : null,
     lastPushStatus: String(r.last_push_status),
+  };
+}
+
+export function stripPushChannelSecret(ch: PushChannelInternal): PushChannel {
+  const { secret: _secret, ...pub } = ch;
+  return pub;
+}
+
+export function listPushChannels(orgId: string): PushChannel[] {
+  return listPushChannelsInternal(orgId).map(stripPushChannelSecret);
+}
+
+export function listPushChannelsInternal(orgId?: string): PushChannelInternal[] {
+  const db = getDb();
+  const rows = (
+    orgId
+      ? db.prepare('SELECT * FROM push_channels WHERE org_id = ?').all(orgId)
+      : db.prepare('SELECT * FROM push_channels').all()
+  ) as Record<string, unknown>[];
+  return rows.map(mapPushChannelInternal);
+}
+
+export function getPushChannelInternal(channelId: string): PushChannelInternal | null {
+  const db = getDb();
+  const r = db.prepare('SELECT * FROM push_channels WHERE id = ?').get(channelId) as Record<string, unknown> | undefined;
+  return r ? mapPushChannelInternal(r) : null;
+}
+
+// --- Scheduler Config & Logs ---
+export function getSchedulerConfig(): SchedulerConfig {
+  const db = getDb();
+  const r = db.prepare("SELECT * FROM scheduler_config WHERE id = 'default'").get() as Record<string, unknown>;
+  return {
+    id: String(r.id),
+    enabled: Boolean(r.enabled),
+    crawlIntervalMinutes: Number(r.crawl_interval_minutes),
+    dailyPushEnabled: Boolean(r.daily_push_enabled),
+    dailyPushTime: String(r.daily_push_time),
+    timezone: String(r.timezone),
+    lastCrawlAt: r.last_crawl_at ? String(r.last_crawl_at) : null,
+    lastCrawlStatus: String(r.last_crawl_status),
+    lastPushAt: r.last_push_at ? String(r.last_push_at) : null,
+    lastPushDate: r.last_push_date ? String(r.last_push_date) : null,
+    lastPushStatus: String(r.last_push_status),
+    lastError: String(r.last_error || ''),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+export function saveSchedulerConfig(patch: Partial<SchedulerConfig>): SchedulerConfig {
+  const current = getSchedulerConfig();
+  const next: SchedulerConfig = {
+    ...current,
+    ...patch,
+    id: 'default',
+    updatedAt: new Date().toISOString(),
+  };
+  const db = getDb();
+  db.prepare(`
+    UPDATE scheduler_config SET
+      enabled = ?,
+      crawl_interval_minutes = ?,
+      daily_push_enabled = ?,
+      daily_push_time = ?,
+      timezone = ?,
+      last_crawl_at = ?,
+      last_crawl_status = ?,
+      last_push_at = ?,
+      last_push_date = ?,
+      last_push_status = ?,
+      last_error = ?,
+      updated_at = ?
+    WHERE id = 'default'
+  `).run(
+    next.enabled ? 1 : 0,
+    next.crawlIntervalMinutes,
+    next.dailyPushEnabled ? 1 : 0,
+    next.dailyPushTime,
+    next.timezone,
+    next.lastCrawlAt,
+    next.lastCrawlStatus,
+    next.lastPushAt,
+    next.lastPushDate,
+    next.lastPushStatus,
+    next.lastError,
+    next.updatedAt
+  );
+  return next;
+}
+
+export function insertSchedulerLog(log: SchedulerLog): void {
+  const db = getDb();
+  db.prepare(`
+    INSERT INTO scheduler_logs (
+      id, job_type, trigger_source, status, summary, error_message, details_json, started_at, finished_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    log.id,
+    log.jobType,
+    log.triggerSource,
+    log.status,
+    log.summary,
+    log.errorMessage,
+    JSON.stringify(log.details),
+    log.startedAt,
+    log.finishedAt
+  );
+}
+
+export function listSchedulerLogs(limit = 20): SchedulerLog[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM scheduler_logs ORDER BY started_at DESC LIMIT ?')
+    .all(Math.max(1, Math.min(100, limit))) as Record<string, unknown>[];
+  return rows.map((r) => ({
+    id: String(r.id),
+    jobType: r.job_type as SchedulerLog['jobType'],
+    triggerSource: r.trigger_source as SchedulerLog['triggerSource'],
+    status: r.status as SchedulerLog['status'],
+    summary: String(r.summary),
+    errorMessage: String(r.error_message || ''),
+    details: (() => {
+      try {
+        return JSON.parse(String(r.details_json || '{}')) as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    })(),
+    startedAt: String(r.started_at),
+    finishedAt: String(r.finished_at),
   }));
+}
+
+// --- Custom Preset Templates ---
+export function listCustomPresetTemplates(): PresetTemplate[] {
+  const db = getDb();
+  const rows = db.prepare('SELECT * FROM preset_templates ORDER BY updated_at DESC').all() as Record<string, unknown>[];
+  const result: PresetTemplate[] = [];
+  for (const r of rows) {
+    try {
+      const parsed = JSON.parse(String(r.payload_json)) as PresetTemplate;
+      result.push({ ...parsed, builtIn: false });
+    } catch {
+      // skip corrupt row
+    }
+  }
+  return result;
+}
+
+export function saveCustomPresetTemplate(preset: PresetTemplate): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const cleanPreset: PresetTemplate = { ...preset, builtIn: false };
+  db.prepare(`
+    INSERT INTO preset_templates (id, name, version, payload_json, source, created_at, updated_at)
+    VALUES (?, ?, ?, ?, 'custom', ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      name = excluded.name,
+      version = excluded.version,
+      payload_json = excluded.payload_json,
+      updated_at = excluded.updated_at
+  `).run(cleanPreset.id, cleanPreset.name, cleanPreset.version, JSON.stringify(cleanPreset), now, now);
 }

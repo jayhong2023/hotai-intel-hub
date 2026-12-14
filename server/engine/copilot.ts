@@ -230,12 +230,12 @@ export async function runSourceDiscoveryCopilot(
     reply: `已理解你希望为【${orgName}】追踪“${prompt.slice(0, 40)}”相关动态。为你生成了一组包含「权威资讯 RSS + 社媒趋势桥接 + 企业内部源占位」的标准信源模板。你可以直接点击入库，或者继续告诉我具体的竞品名、行业网站或 RSS 链接来精调。`,
     suggestions: [
       {
-        name: `行业前沿追踪 RSS (${prompt.slice(0, 12)})`,
-        url: 'https://36kr.com/feed',
+        name: `AIHOT 精选与中文前沿追踪 (${prompt.slice(0, 12)})`,
+        url: 'https://www.qbitai.com/feed',
         connectorType: 'rss',
         category: '行业动态',
         tier: 2,
-        reason: '快速覆盖泛商业与科技垂直行业一手动态（支持立即真实抓取）',
+        reason: '覆盖中文 AI 产业与科技垂直一手动态（2026 实测 200 OK RSS）',
         notes: `由对话需求「${prompt.slice(0, 24)}」生成`,
       },
       {

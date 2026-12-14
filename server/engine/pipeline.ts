@@ -1,12 +1,14 @@
 import crypto from 'node:crypto';
 import {
   getDb,
+  getOrganization,
   listAllLenses,
   listOrganizations,
   getLensByOrg,
   listEventsWithArticles,
+  listPerspectivesForOrg,
 } from '../db.ts';
-import type { Source, Lens, EventItem } from '../types.ts';
+import type { Source, Lens, EventItem, EnrichedEvent, OrgRoleType } from '../types.ts';
 import { crawlSource, type CrawledItem } from './crawler.ts';
 import { callLlmJson } from './llm.ts';
 
@@ -97,7 +99,12 @@ async function dualScoreItem(
   // Heuristic deterministic dual-scoring fallback
   const text = `${item.title} ${item.snippet}`;
   const baseByTier = source.tier === 1 ? 76 : source.tier === 2 ? 71 : 66;
-  const highSignalTerms = ['AI', 'Agent', 'LLM', 'MCP', '开源', 'OpenAI', 'Claude', 'Gemini', 'DeepSeek', '金价', '黄金', '古法金', '周大福', '老铺', '小红书', '财报', '政策', '大湾区', '酒店', '突破', '发布', 'release', 'model'];
+  const highSignalTerms = [
+    'AI', 'Agent', 'LLM', 'MCP', '开源', 'OpenAI', 'Claude', 'Gemini', 'DeepSeek', 'DeepMind',
+    'Qwen', 'FLUX', 'BFL', 'OpenRouter', 'Chronos', 'Amazon', 'Anthropic', 'Hugging Face', 'GPT',
+    'Nvidia', 'reasoning', 'multimodal', 'video', 'audio', 'API', 'benchmark', 'model', 'release',
+    '金价', '黄金', '古法金', '周大福', '老铺', '小红书', '财报', '政策', '大湾区', '酒店', '突破', '发布',
+  ];
   let hits = 0;
   const foundEntities: string[] = [];
   for (const term of highSignalTerms) {
@@ -239,22 +246,101 @@ export async function generatePerspectivesForEvent(event: EventItem): Promise<nu
   return createdCount;
 }
 
+export function getEnrichedEventsForOrg(orgId: string): EnrichedEvent[] {
+  const org = getOrganization(orgId);
+  if (!org) return [];
+
+  const allOrgs = listOrganizations(org.tenantId);
+  const allEvents = listEventsWithArticles(org.tenantId);
+  const myPerspectives = listPerspectivesForOrg(orgId);
+  const db = getDb();
+
+  const siblingStmt = db.prepare(`
+    SELECT p.org_id, o.name as org_name, o.role_type, p.relevance_score, p.is_redline_alert, p.impact_summary, p.action_advice
+    FROM org_perspectives p
+    JOIN organizations o ON o.id = p.org_id
+    WHERE p.event_id = ? AND o.tenant_id = ?
+    ORDER BY o.parent_id IS NOT NULL ASC, p.relevance_score DESC
+  `);
+
+  const byEventId = new Map(allEvents.map((e) => [e.id, e]));
+  const seenEvents = new Set<string>();
+  const enriched: EnrichedEvent[] = [];
+
+  for (const p of myPerspectives) {
+    const ev = byEventId.get(p.eventId);
+    if (!ev || seenEvents.has(ev.id)) continue;
+    seenEvents.add(ev.id);
+
+    const siblings =
+      allOrgs.length > 1
+        ? (siblingStmt.all(ev.id, org.tenantId) as Record<string, unknown>[]).map((s) => ({
+            orgId: String(s.org_id),
+            orgName: String(s.org_name),
+            roleType: s.role_type as OrgRoleType,
+            relevanceScore: Number(s.relevance_score),
+            isRedlineAlert: Boolean(s.is_redline_alert),
+            impactSummary: String(s.impact_summary),
+            actionAdvice: String(s.action_advice),
+          }))
+        : undefined;
+
+    enriched.push({
+      ...ev,
+      perspective: p,
+      siblingPerspectives: siblings,
+    });
+  }
+
+  return enriched.sort((a, b) => {
+    if (a.perspective.isRedlineAlert !== b.perspective.isRedlineAlert) {
+      return a.perspective.isRedlineAlert ? -1 : 1;
+    }
+    return b.perspective.finalScore - a.perspective.finalScore;
+  });
+}
+
 export async function runIngestionForSources(sources: Source[]): Promise<{
   sourcesProcessed: number;
   itemsFetched: number;
   articlesAccepted: number;
   eventsUpdatedOrCreated: number;
-  details: Array<{ sourceId: string; name: string; status: string; fetched: number; accepted: number }>;
+  errorCount: number;
+  details: Array<{
+    sourceId: string;
+    name: string;
+    connectorType: Source['connectorType'];
+    status: string;
+    error?: string;
+    durationMs: number;
+    fetched: number;
+    accepted: number;
+    sampleTitles: string[];
+  }>;
 }> {
   const db = getDb();
   let itemsFetched = 0;
   let articlesAccepted = 0;
   let eventsUpdatedOrCreated = 0;
-  const details: Array<{ sourceId: string; name: string; status: string; fetched: number; accepted: number }> = [];
+  let errorCount = 0;
+  const details: Array<{
+    sourceId: string;
+    name: string;
+    connectorType: Source['connectorType'];
+    status: string;
+    error?: string;
+    durationMs: number;
+    fetched: number;
+    accepted: number;
+    sampleTitles: string[];
+  }> = [];
 
   for (const src of sources) {
     if (!src.enabled) continue;
-    const { items, status } = await crawlSource(src);
+    const { items, status, error, durationMs } = await crawlSource(src);
+    if (error || status.startsWith('error_') || status.startsWith('degraded_')) {
+      errorCount++;
+    }
     itemsFetched += items.length;
     let accepted = 0;
 
@@ -395,9 +481,10 @@ export async function runIngestionForSources(sources: Source[]): Promise<{
       }
     }
 
+    const statusToStore = error ? `${status}: ${error.slice(0, 140)}` : status;
     db.prepare('UPDATE sources SET last_fetched_at = ?, last_status = ?, item_count = item_count + ? WHERE id = ?').run(
       new Date().toISOString(),
-      status,
+      statusToStore,
       accepted,
       src.id
     );
@@ -405,9 +492,13 @@ export async function runIngestionForSources(sources: Source[]): Promise<{
     details.push({
       sourceId: src.id,
       name: src.name,
+      connectorType: src.connectorType,
       status,
+      error,
+      durationMs,
       fetched: items.length,
       accepted,
+      sampleTitles: items.slice(0, 3).map((i) => i.title),
     });
   }
 
@@ -416,6 +507,7 @@ export async function runIngestionForSources(sources: Source[]): Promise<{
     itemsFetched,
     articlesAccepted,
     eventsUpdatedOrCreated,
+    errorCount,
     details,
   };
 }

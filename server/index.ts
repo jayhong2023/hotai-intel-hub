@@ -17,96 +17,101 @@ import {
   upsertSource,
   deleteSource,
   listEventsWithArticles,
-  listPerspectivesForOrg,
   listPushChannels,
+  getPushChannelInternal,
+  listSchedulerLogs,
+  setAppSetting,
 } from './db.ts';
-import { seedIfEmpty } from './seed.ts';
+import {
+  seedIfEmpty,
+  getWorkspaceModeState,
+  switchToPersonalPureMode,
+  seedDemoEnterprise,
+} from './seed.ts';
 import { getLlmStatus, updateLlmConfig, testLlmConnection } from './engine/llm.ts';
 import {
+  getEnrichedEventsForOrg,
   runIngestionForSources,
   generatePerspectivesForEvent,
   getEffectiveLensPolicy,
 } from './engine/pipeline.ts';
 import { runSourceDiscoveryCopilot } from './engine/copilot.ts';
+import {
+  startScheduler,
+  getSchedulerStatus,
+  updateSchedulerSettings,
+  triggerCrawlNow,
+  triggerDailyPushNow,
+} from './engine/scheduler.ts';
+import {
+  listAllPresets,
+  getPresetSchema,
+  importPresetTemplate,
+  applyPresetTemplate,
+} from './engine/presets.ts';
 import { dispatchPush, buildDailyBriefingMarkdown } from './integrations/pusher.ts';
-import type { EnrichedEvent, Source, Lens, PushChannel, OrgRoleType } from './types.ts';
+import type { Source, Lens, PushChannel, PushDeliveryMode, PushMode } from './types.ts';
 
 // Ensure DB & seed data ready on boot
 getDb();
 seedIfEmpty();
 
+// Start background Cron scheduler on boot (can be disabled via SCHEDULER_AUTO_START=false in tests if desired)
+if (process.env.SCHEDULER_AUTO_START !== 'false') {
+  startScheduler();
+}
+
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
-// Helper to assemble enriched events for an org (including sibling perspectives in the same conglomerate!)
-function getEnrichedEventsForOrg(orgId: string): EnrichedEvent[] {
-  const org = getOrganization(orgId);
-  if (!org) return [];
-
-  const allOrgs = listOrganizations(org.tenantId);
-  const allEvents = listEventsWithArticles(org.tenantId);
-  const myPerspectives = listPerspectivesForOrg(orgId);
-  const db = getDb();
-
-  const siblingStmt = db.prepare(`
-    SELECT p.org_id, o.name as org_name, o.role_type, p.relevance_score, p.is_redline_alert, p.impact_summary, p.action_advice
-    FROM org_perspectives p
-    JOIN organizations o ON o.id = p.org_id
-    WHERE p.event_id = ? AND o.tenant_id = ?
-    ORDER BY o.parent_id IS NOT NULL ASC, p.relevance_score DESC
-  `);
-
-  const byEventId = new Map(allEvents.map((e) => [e.id, e]));
-  const seenEvents = new Set<string>();
-  const enriched: EnrichedEvent[] = [];
-
-  for (const p of myPerspectives) {
-    const ev = byEventId.get(p.eventId);
-    if (!ev || seenEvents.has(ev.id)) continue;
-    seenEvents.add(ev.id);
-
-    const siblings =
-      allOrgs.length > 1
-        ? (siblingStmt.all(ev.id, org.tenantId) as Record<string, unknown>[]).map((s) => ({
-            orgId: String(s.org_id),
-            orgName: String(s.org_name),
-            roleType: s.role_type as OrgRoleType,
-            relevanceScore: Number(s.relevance_score),
-            isRedlineAlert: Boolean(s.is_redline_alert),
-            impactSummary: String(s.impact_summary),
-            actionAdvice: String(s.action_advice),
-          }))
-        : undefined;
-
-    enriched.push({
-      ...ev,
-      perspective: p,
-      siblingPerspectives: siblings,
-    });
-  }
-
-  return enriched.sort((a, b) => {
-    if (a.perspective.isRedlineAlert !== b.perspective.isRedlineAlert) {
-      return a.perspective.isRedlineAlert ? -1 : 1;
-    }
-    return b.perspective.finalScore - a.perspective.finalScore;
+// Health check
+app.get('/api/health', (_req, res) => {
+  const sched = getSchedulerStatus();
+  res.json({
+    ok: true,
+    service: 'hotai-intel-hub',
+    deployMode: process.env.DEPLOY_MODE || 'saas',
+    schedulerRunning: sched.runtime.running,
+    beijingNow: sched.runtime.beijingNow,
   });
-}
+});
 
 // ==========================================
-// 1. Workspace / Multi-Tenant Hierarchy APIs
+// 1. Workspace / Multi-Tenant Hierarchy & Pure Personal Mode APIs
 // ==========================================
 app.get('/api/bootstrap', (_req, res) => {
   const tenants = listTenants();
   const organizations = listOrganizations();
   const llm = getLlmStatus();
+  const workspaceMode = getWorkspaceModeState();
+  const scheduler = getSchedulerStatus();
   res.json({
     tenants,
     organizations,
     llm,
+    workspaceMode,
+    scheduler: {
+      config: scheduler.config,
+      runtime: scheduler.runtime,
+    },
     deployMode: process.env.DEPLOY_MODE || 'saas',
   });
+});
+
+app.get('/api/workspace/mode', (_req, res) => {
+  res.json(getWorkspaceModeState());
+});
+
+app.post('/api/workspace/personal-pure', (_req, res) => {
+  const state = switchToPersonalPureMode();
+  res.json({ ok: true, workspaceMode: state });
+});
+
+app.post('/api/workspace/load-demo', (_req, res) => {
+  seedDemoEnterprise();
+  const state = getWorkspaceModeState();
+  res.json({ ok: true, workspaceMode: state });
 });
 
 app.post('/api/tenants', (req, res) => {
@@ -152,7 +157,7 @@ app.post('/api/tenants', (req, res) => {
       id, org_id, name, description, keywords_json, entities_json, redline_keywords_json,
       tier1_threshold, tier2_threshold, tier3_threshold, prompt_standard, perspective_prompt,
       alpha_global_heat, beta_relevance
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 70, 76, ?, ?, 0.4, 0.6)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 72, 78, ?, ?, 0.4, 0.6)
   `).run(
     lensId,
     orgId,
@@ -164,6 +169,10 @@ app.post('/api/tenants', (req, res) => {
     '筛选高信噪比一手行业资讯，过滤营销水文。',
     `站在 ${name.trim()} 负责人视角提炼核心影响与行动建议。`
   );
+
+  if (type !== 'personal') {
+    setAppSetting('workspace_mode', { personalPureMode: false, updatedAt: now });
+  }
 
   res.json({ tenantId, orgId, lensId });
 });
@@ -193,7 +202,7 @@ app.post('/api/organizations', (req, res) => {
       id, org_id, name, description, keywords_json, entities_json, redline_keywords_json,
       tier1_threshold, tier2_threshold, tier3_threshold, prompt_standard, perspective_prompt,
       alpha_global_heat, beta_relevance
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 70, 76, ?, ?, 0.35, 0.65)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 72, 78, ?, ?, 0.35, 0.65)
   `).run(
     lensId,
     orgId,
@@ -210,7 +219,62 @@ app.post('/api/organizations', (req, res) => {
 });
 
 // ==========================================
-// 2. Intelligence Feed, Feedback & Escalation
+// 2. Declarative Preset Engine APIs (B-End 3-Step Wizard)
+// ==========================================
+app.get('/api/presets', (_req, res) => {
+  res.json({ presets: listAllPresets() });
+});
+
+app.get('/api/presets/schema', (_req, res) => {
+  res.json(getPresetSchema());
+});
+
+app.post('/api/presets/import', (req, res) => {
+  const result = importPresetTemplate(req.body);
+  if (!result.ok) {
+    return res.status(400).json({ ok: false, errors: result.errors });
+  }
+  res.json({ ok: true, preset: result.preset });
+});
+
+app.post('/api/presets/apply', async (req, res) => {
+  const body = req.body as {
+    presetId?: string;
+    tenantName?: string;
+    tenantSlug?: string;
+    deployMode?: 'saas' | 'private';
+    selectedRoleKeys?: string[];
+    entityReplacement?: string;
+    rolePushEnabled?: Record<string, boolean>;
+    pushDeliveryMode?: PushDeliveryMode;
+    demoWebhookUrl?: string;
+    demoSecret?: string;
+    roleWebhooks?: Record<string, { webhookUrl?: string; secret?: string }>;
+  };
+  if (!body?.presetId?.trim()) {
+    return res.status(400).json({ ok: false, error: 'presetId is required' });
+  }
+  const result = await applyPresetTemplate({
+    presetId: body.presetId.trim(),
+    tenantName: body.tenantName,
+    tenantSlug: body.tenantSlug,
+    deployMode: body.deployMode,
+    selectedRoleKeys: body.selectedRoleKeys,
+    entityReplacement: body.entityReplacement,
+    rolePushEnabled: body.rolePushEnabled,
+    pushDeliveryMode: body.pushDeliveryMode,
+    demoWebhookUrl: body.demoWebhookUrl,
+    demoSecret: body.demoSecret,
+    roleWebhooks: body.roleWebhooks,
+  });
+  if (!result.ok) {
+    return res.status(400).json(result);
+  }
+  res.json(result);
+});
+
+// ==========================================
+// 3. Intelligence Feed, Feedback & Escalation
 // ==========================================
 app.get('/api/orgs/:orgId/feed', (req, res) => {
   const { orgId } = req.params;
@@ -256,7 +320,7 @@ app.post('/api/perspectives/:id/escalate', (req, res) => {
 });
 
 // ==========================================
-// 3. Lens Policy Management
+// 4. Lens Policy Management
 // ==========================================
 app.get('/api/orgs/:orgId/lens', (req, res) => {
   const policy = getEffectiveLensPolicy(req.params.orgId);
@@ -270,7 +334,6 @@ app.put('/api/orgs/:orgId/lens', async (req, res) => {
   const updated: Lens = { ...current, ...(req.body as Partial<Lens>), id: current.id, orgId: current.orgId };
   updateLens(updated);
 
-  // Re-evaluate perspectives against existing events so changes take effect right away!
   const org = getOrganization(req.params.orgId);
   if (org) {
     const events = listEventsWithArticles(org.tenantId);
@@ -282,7 +345,7 @@ app.put('/api/orgs/:orgId/lens', async (req, res) => {
 });
 
 // ==========================================
-// 4. Source Registry & Interactive Discovery Copilot
+// 5. Source Registry & Interactive Discovery Copilot
 // ==========================================
 app.get('/api/orgs/:orgId/sources', (req, res) => {
   const org = getOrganization(req.params.orgId);
@@ -357,17 +420,58 @@ app.post('/api/orgs/:orgId/ingest', async (req, res) => {
 });
 
 // ==========================================
-// 5. WeCom / Feishu Push & Daily Briefing APIs
+// 6. Background Cron Scheduler APIs
+// ==========================================
+app.get('/api/scheduler', (_req, res) => {
+  res.json(getSchedulerStatus());
+});
+
+app.put('/api/scheduler', (req, res) => {
+  const result = updateSchedulerSettings(req.body || {});
+  if (!result.ok) {
+    return res.status(400).json(result);
+  }
+  res.json({ ok: true, ...getSchedulerStatus() });
+});
+
+app.get('/api/scheduler/logs', (req, res) => {
+  const limit = Number(req.query.limit || 25);
+  res.json({ logs: listSchedulerLogs(limit) });
+});
+
+app.post('/api/scheduler/trigger-crawl', async (req, res) => {
+  const { orgId } = (req.body || {}) as { orgId?: string };
+  const result = await triggerCrawlNow({ triggerSource: 'manual', orgId });
+  res.json(result);
+});
+
+app.post('/api/scheduler/trigger-push', async (req, res) => {
+  const { mode = 'dry-run', orgId, channelId } = (req.body || {}) as {
+    mode?: PushMode;
+    orgId?: string;
+    channelId?: string;
+  };
+  const result = await triggerDailyPushNow({
+    triggerSource: 'manual',
+    mode,
+    orgId,
+    channelId,
+  });
+  res.json(result);
+});
+
+// ==========================================
+// 7. Feishu / WeCom Push & Daily Briefing APIs (Zero plaintext secret leakage)
 // ==========================================
 app.get('/api/orgs/:orgId/push-channels', (req, res) => {
   const org = getOrganization(req.params.orgId);
   if (!org) return res.status(404).json({ error: 'org not found' });
-  const channels = listPushChannels(org.id);
+  const channels = listPushChannels(org.id); // masked, never contains plaintext secret
   const events = getEnrichedEventsForOrg(org.id);
   const briefing = buildDailyBriefingMarkdown(org, events);
   const db = getDb();
   const logs = db
-    .prepare('SELECT * FROM push_logs WHERE org_id = ? ORDER BY created_at DESC LIMIT 10')
+    .prepare('SELECT * FROM push_logs WHERE org_id = ? ORDER BY created_at DESC LIMIT 20')
     .all(org.id);
   res.json({ channels, briefing, logs });
 });
@@ -375,19 +479,41 @@ app.get('/api/orgs/:orgId/push-channels', (req, res) => {
 app.post('/api/orgs/:orgId/push-channels', (req, res) => {
   const org = getOrganization(req.params.orgId);
   if (!org) return res.status(404).json({ error: 'org not found' });
-  const body = req.body as Partial<PushChannel>;
+  const body = req.body as Partial<PushChannel> & { secret?: string; clearSecret?: boolean };
   if (!body.name?.trim() || !body.platform) {
     return res.status(400).json({ error: 'name and platform are required' });
   }
   const db = getDb();
   const id = body.id || `push-${crypto.randomUUID().slice(0, 8)}`;
+  const existing = getPushChannelInternal(id);
+
+  let nextSecret = existing?.secret || '';
+  if (body.clearSecret) {
+    nextSecret = '';
+  } else if (typeof body.secret === 'string' && body.secret.trim().length > 0) {
+    nextSecret = body.secret.trim();
+  }
+
+  const deliveryMode: PushDeliveryMode =
+    body.deliveryMode === 'demo_single_group'
+      ? 'demo_single_group'
+      : body.deliveryMode === 'prod_multi_group'
+        ? 'prod_multi_group'
+        : existing?.deliveryMode || 'prod_multi_group';
+  const titlePrefix = body.titlePrefix !== undefined ? String(body.titlePrefix).trim() : existing?.titlePrefix || '';
+
   db.prepare(`
-    INSERT INTO push_channels (id, org_id, platform, name, webhook_url, enabled, push_daily, push_redline, last_push_status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ready')
+    INSERT INTO push_channels (
+      id, org_id, platform, name, webhook_url, secret, delivery_mode, title_prefix, enabled, push_daily, push_redline, last_push_status
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready')
     ON CONFLICT(id) DO UPDATE SET
       platform = excluded.platform,
       name = excluded.name,
       webhook_url = excluded.webhook_url,
+      secret = excluded.secret,
+      delivery_mode = excluded.delivery_mode,
+      title_prefix = excluded.title_prefix,
       enabled = excluded.enabled,
       push_daily = excluded.push_daily,
       push_redline = excluded.push_redline
@@ -396,12 +522,17 @@ app.post('/api/orgs/:orgId/push-channels', (req, res) => {
     org.id,
     body.platform,
     body.name.trim(),
-    body.webhookUrl?.trim() || '',
+    body.webhookUrl?.trim() || existing?.webhookUrl || '',
+    nextSecret,
+    deliveryMode,
+    titlePrefix,
     body.enabled === false ? 0 : 1,
     body.pushDaily === false ? 0 : 1,
     body.pushRedline === false ? 0 : 1
   );
-  res.json({ ok: true, id });
+
+  const savedChannel = listPushChannels(org.id).find((c) => c.id === id);
+  res.json({ ok: true, id, channel: savedChannel });
 });
 
 app.delete('/api/push-channels/:id', (req, res) => {
@@ -413,18 +544,18 @@ app.delete('/api/push-channels/:id', (req, res) => {
 app.post('/api/orgs/:orgId/push-channels/:channelId/send', async (req, res) => {
   const org = getOrganization(req.params.orgId);
   if (!org) return res.status(404).json({ error: 'org not found' });
-  const channels = listPushChannels(org.id);
-  const channel = channels.find((c) => c.id === req.params.channelId);
-  if (!channel) return res.status(404).json({ error: 'channel not found' });
+  const channel = getPushChannelInternal(req.params.channelId);
+  if (!channel || channel.orgId !== org.id) return res.status(404).json({ error: 'channel not found' });
 
-  const mode = (req.body?.mode === 'live' ? 'live' : 'preview') as 'preview' | 'live';
+  const rawMode = String(req.body?.mode || 'dry-run');
+  const mode: PushMode = rawMode === 'live' ? 'live' : rawMode === 'preview' ? 'preview' : 'dry-run';
   const events = getEnrichedEventsForOrg(org.id);
   const result = await dispatchPush(channel, org, events, mode);
   res.json(result);
 });
 
 // ==========================================
-// 6. LLM Gateway & Private Deployment Config
+// 8. LLM Gateway & Private Deployment Config
 // ==========================================
 app.get('/api/settings/llm', (_req, res) => {
   res.json(getLlmStatus());
@@ -441,7 +572,7 @@ app.post('/api/settings/llm/test', async (_req, res) => {
 });
 
 // ==========================================
-// 7. Agent-First Open API (MCP / Skill Ready!)
+// 9. Agent-First Open API (MCP / Skill Ready)
 // ==========================================
 app.get('/api/v1/agent/events', (req, res) => {
   const orgId = String(req.query.orgId || 'org-personal-main');

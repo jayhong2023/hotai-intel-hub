@@ -97,11 +97,71 @@ CREATE TABLE IF NOT EXISTS push_channels (
   platform TEXT NOT NULL CHECK (platform IN ('wecom', 'feishu', 'webhook')),
   name TEXT NOT NULL,
   webhook_url TEXT NOT NULL,
+  secret TEXT NOT NULL DEFAULT '',
+  delivery_mode TEXT NOT NULL DEFAULT 'prod_multi_group' CHECK (delivery_mode IN ('demo_single_group', 'prod_multi_group')),
+  title_prefix TEXT NOT NULL DEFAULT '',
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
   push_daily BOOLEAN NOT NULL DEFAULT TRUE,
   push_redline BOOLEAN NOT NULL DEFAULT TRUE,
   last_pushed_at TIMESTAMPTZ,
   last_push_status TEXT NOT NULL DEFAULT 'never'
+);
+
+CREATE TABLE IF NOT EXISTS push_logs (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL,
+  org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  platform TEXT NOT NULL,
+  title TEXT NOT NULL,
+  payload_preview TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_config (
+  id TEXT PRIMARY KEY,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  crawl_interval_minutes INT NOT NULL DEFAULT 60 CHECK (crawl_interval_minutes BETWEEN 5 AND 1440),
+  daily_push_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  daily_push_time TEXT NOT NULL DEFAULT '08:30',
+  timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+  last_crawl_at TIMESTAMPTZ,
+  last_crawl_status TEXT NOT NULL DEFAULT 'never',
+  last_push_at TIMESTAMPTZ,
+  last_push_date TEXT,
+  last_push_status TEXT NOT NULL DEFAULT 'never',
+  last_error TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_logs (
+  id TEXT PRIMARY KEY,
+  job_type TEXT NOT NULL CHECK (job_type IN ('crawl', 'daily_push', 'manual_crawl', 'manual_push')),
+  trigger_source TEXT NOT NULL CHECK (trigger_source IN ('cron', 'manual')),
+  status TEXT NOT NULL CHECK (status IN ('ok', 'partial', 'error', 'skipped')),
+  summary TEXT NOT NULL,
+  error_message TEXT NOT NULL DEFAULT '',
+  details_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  finished_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS preset_templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT '1.0.0',
+  payload_json JSONB NOT NULL,
+  source TEXT NOT NULL DEFAULT 'custom',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- ============================================================
@@ -114,6 +174,7 @@ ALTER TABLE sources ENABLE ROW LEVEL SECURITY;
 ALTER TABLE events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE org_perspectives ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_channels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE push_logs ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY tenant_isolation_orgs ON organizations
   USING (tenant_id = current_setting('app.current_tenant_id', true));
@@ -131,4 +192,7 @@ CREATE POLICY tenant_isolation_perspectives ON org_perspectives
   USING (tenant_id = current_setting('app.current_tenant_id', true));
 
 CREATE POLICY tenant_isolation_push ON push_channels
+  USING (tenant_id = current_setting('app.current_tenant_id', true));
+
+CREATE POLICY tenant_isolation_push_logs ON push_logs
   USING (tenant_id = current_setting('app.current_tenant_id', true));
