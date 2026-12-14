@@ -70,6 +70,127 @@ export function computeEventHeat(articles: Array<{ sourceId: string; sourceTier:
   return { globalHeat: normalized, participantCount };
 }
 
+export const HIGH_SIGNAL_TERMS: readonly string[] = [
+  // Core AI & Model Ecosystem (T6)
+  'AI', 'GenAI', 'AIGC', 'Agent', 'LLM', 'MCP', 'MoE', 'OpenAI', 'Claude', 'Gemini', 'DeepSeek', 'DeepMind',
+  'Qwen', 'Mistral', 'Anthropic', 'Hugging Face', 'GPT', 'Nvidia', 'Chronos', 'Amazon',
+  'reasoning', 'multimodal', 'benchmark', '大模型', '多模态', '智能体', '开源权重', '模型发布', '推理',
+  // T1: Token governance / dynamic routing / LLM cost economics
+  'OpenRouter', 'Artificial Analysis', 'prompt caching', 'semantic cache', 'model routing', 'LLM routing',
+  'token cost', 'token routing', 'token economics', 'token governance', 'context compression',
+  'API pricing', 'model pricing', 'rate limit',
+  'Token治理', 'Token成本', 'Token券', '算力券', '提示词缓存', '语义缓存', '模型路由', '动态路由',
+  '上下文压缩', '推理成本', '模型定价', 'API定价', '共享配额',
+  // T2: Agent Harness / RSI / Multi-Agent orchestration
+  'Harness', 'RSI', 'self-improvement', 'autoresearch', 'loop engineering', 'Codex', 'Hermes', 'DSH',
+  'arXiv', 'Smol AI', 'agent eval', 'multi-agent',
+  '递归自我改进', '多Agent', 'Agent编排', '负迁移', '自动研究', '工程基准',
+  // T4-Jewelry: Jewelry 2D->3D / AIGC & Retail
+  'FLUX', 'BFL', 'image-to-3D', '2D-to-3D', '2D→3D', 'text-to-3D', '3D mesh', '3D generation', 'PBR',
+  'TRELLIS', 'Hunyuan3D', 'TripoSG', 'AuraStudio',
+  '珠宝', '金价', '黄金', '古法金', '硬足金', '周大福', '老铺', '小红书', '水贝',
+  '3D生成', '产品图', '虚拟试戴', '珠宝设计', '工厂起版',
+  // T4-Enterprise & T7: Enterprise Ontology / Obsidian PKM / Intel systems
+  'Ontology', 'Palantir', 'OSDK', 'Foundry', 'WeKnora', 'AIIA', 'Obsidian', 'PKM', 'RAG',
+  'knowledge graph', 'MindStack', 'HotAI',
+  '本体论', '本体智能', '语义层', '语义工程', '知识图谱', '知识库', '知识中台', '情报系统', '个人知识', '腾讯乐享',
+  // T4-Service: Intelligent Customer Service / Voice AI evaluation
+  'Voice AI', 'voice agent', 'voice eval', 'CallCenter', 'call center', 'contact center',
+  'ASR', 'TTS', 'STT', 'Udesk', 'barge-in', 'realtime voice', 'speech-to-speech',
+  '智能客服', '呼叫中心', '转人工', '语音质检', '对话评测', '客服评测', '客服质检', '直播质检', '录播质检', 'AI外呼',
+  '语音合成', '语音识别',
+  // T5: A-share AI Quant
+  'qlib', 'akshare', 'RD-Agent', 'AlphaPilot', 'backtest', 'quant', 'quantitative', 'ICIR',
+  '量化', '多因子', '因子IC', '因子挖掘', '回测', '横截面', '过拟合', '前复权', '未来函数',
+  '程序化交易', 'A股', '两融', '龙虎榜', '上交所', '深交所', '中证协', '聚宽',
+  // T3: OPC / One-person company / AI overseas indie startups
+  'OPC', 'OneBoss', 'indie hacker', 'solo founder', 'micro-SaaS', 'Product Hunt', 'Appfigures', 'Sensor Tower',
+  'CalAI', 'GoTall', 'AI SaaS', 'MRR', 'ARR',
+  '一人公司', '超级个体', '数字员工', '独立开发', '独立产品', 'AI出海', '应用出海', '订阅增长', '跨境电商', '应用榜单', '个人IP',
+  // Enterprise demo compatibility
+  '大湾区', '酒店',
+];
+
+// Auxiliary generic terms only add half-weight and are capped when no strong domain term matches,
+// preventing generic dev/lifestyle RSS posts (e.g. "Vue3 发布", "pet video editor") from leaking past Tier 2.
+export const AUXILIARY_SIGNAL_TERMS: readonly string[] = [
+  '开源', 'API', 'model', 'release', 'video', 'audio', 'token', 'pricing', 'eval', 'workflow',
+  '3D', 'CAD', 'SaaS', '发布', '突破', '财报', '政策', '定价', '配额', '缓存', '路由',
+  '评测', '基准', '材质', '试戴', '起版', '本体', '信源', '去重', '检索',
+  '外呼', '客服', '质检', '因子', '出海', '订阅', '增长', '冷启动',
+];
+
+const LOW_SIGNAL_FILLER_PATTERNS: readonly RegExp[] = [
+  /\bnot much happened today\b/i,
+  /\bno (?:major )?updates? today\b/i,
+];
+
+const CJK_RE = /[\u4e00-\u9fa5]/;
+const termRegexCache = new Map<string, RegExp>();
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Matches CJK terms via substring and ASCII terms with alphanumeric boundaries so short acronyms
+ * (AI / API / RSI / OPC / ASR / TTS / PKM / RAG) never collide with unrelated words like "daily",
+ * "version", "rapid", or "popcorn".
+ */
+export function matchesSignalTerm(text: string, term: string): boolean {
+  const cleaned = term.trim();
+  if (!cleaned) return false;
+  const lowerText = text.toLowerCase();
+  const lowerTerm = cleaned.toLowerCase();
+  if (CJK_RE.test(lowerTerm)) {
+    return lowerText.includes(lowerTerm);
+  }
+  let re = termRegexCache.get(lowerTerm);
+  if (!re) {
+    const endsWithLetter = /[a-z]$/.test(lowerTerm);
+    let body: string;
+    if (endsWithLetter && lowerTerm.length >= 5 && lowerTerm.endsWith('y')) {
+      body = `${escapeRegExp(lowerTerm.slice(0, -1))}(?:y|ies)`;
+    } else {
+      const escaped = escapeRegExp(lowerTerm);
+      const suffix =
+        !endsWithLetter
+          ? ''
+          : lowerTerm.length >= 4
+            ? '(?:s|es|d|ed|ing)?'
+            : lowerTerm.length === 3 && (lowerTerm === 'api' || lowerTerm === 'llm' || lowerTerm === 'mcp')
+              ? 's?'
+              : '';
+      body = `${escaped}${suffix}`;
+    }
+    re = new RegExp(`(?<![a-z0-9])${body}(?![a-z0-9])`);
+    termRegexCache.set(lowerTerm, re);
+  }
+  return re.test(lowerText);
+}
+
+/**
+ * Broad/general Tier 2 feeds (full-site dev RSS like 掘金 or general launch feeds like Product Hunt)
+ * carry much higher off-topic noise than AI-dedicated feeds and require stronger signal corroboration.
+ */
+export function isBroadTier2Source(source: Source): boolean {
+  if (source.tier !== 2) return false;
+  const tags = (source.tags || []).map((t) => t.toLowerCase());
+  if (tags.includes('全站rss') || tags.includes('product hunt')) return true;
+  const url = (source.urlCanon || source.url || '').toLowerCase();
+  return url.includes('juejin.cn/rss') || url.includes('producthunt.com/feed');
+}
+
+function isStructuredOpenRouterModelItem(item: CrawledItem, source: Source): boolean {
+  if (item.canonicalId?.startsWith('or-model:')) return true;
+  const srcUrl = (source.urlCanon || source.url || '').toLowerCase();
+  return srcUrl.includes('openrouter.ai/api/v1/models') && /定价\s*输入\s*\$/i.test(item.snippet);
+}
+
+export function passesTierGate(scored: { scoreA: number; avgScore: number }, threshold: number): boolean {
+  return scored.scoreA >= threshold - 4 && scored.avgScore >= threshold;
+}
+
 // Default AIHOT tiered thresholds: Tier 1 = 60, Tier 2 = 76, Tier 3 = 80
 export const DEFAULT_TIER_THRESHOLDS: Record<1 | 2 | 3, number> = {
   1: 60,
@@ -131,23 +252,50 @@ export async function dualScoreItem(
 
   // Heuristic deterministic dual-scoring fallback
   const text = `${item.title} ${item.snippet}`;
-  const baseByTier = source.tier === 1 ? 76 : source.tier === 2 ? 71 : 66;
-  const highSignalTerms = [
-    'AI', 'Agent', 'LLM', 'MCP', '开源', 'OpenAI', 'Claude', 'Gemini', 'DeepSeek', 'DeepMind',
-    'Qwen', 'FLUX', 'BFL', 'OpenRouter', 'Chronos', 'Amazon', 'Anthropic', 'Hugging Face', 'GPT',
-    'Nvidia', 'reasoning', 'multimodal', 'video', 'audio', 'API', 'benchmark', 'model', 'release',
-    '金价', '黄金', '古法金', '周大福', '老铺', '小红书', '财报', '政策', '大湾区', '酒店', '突破', '发布',
-  ];
-  let hits = 0;
+  const isBroadTier2 = isBroadTier2Source(source);
+  const baseByTier = source.tier === 1 ? 76 : source.tier === 2 ? (isBroadTier2 ? 69 : 71) : 66;
+
+  let strongHits = 0;
+  let auxHits = 0;
   const foundEntities: string[] = [];
-  for (const term of highSignalTerms) {
-    if (text.toLowerCase().includes(term.toLowerCase())) {
-      hits++;
+
+  for (const term of HIGH_SIGNAL_TERMS) {
+    if (matchesSignalTerm(text, term)) {
+      strongHits++;
       foundEntities.push(term);
     }
   }
-  const scoreA = Math.min(96, baseByTier + hits * 4 + (item.snippet.length > 60 ? 4 : 0));
-  const scoreB = Math.min(95, baseByTier + hits * 3.5 + (source.tier === 1 ? 3 : 1));
+  for (const term of AUXILIARY_SIGNAL_TERMS) {
+    if (matchesSignalTerm(text, term)) {
+      auxHits++;
+      if (!foundEntities.includes(term)) foundEntities.push(term);
+    }
+  }
+
+  // OpenRouter Models API Adapter E2 already filters to recently created models with structured pricing.
+  if (isStructuredOpenRouterModelItem(item, source)) {
+    if (!foundEntities.includes('OpenRouter')) {
+      strongHits++;
+      foundEntities.unshift('OpenRouter');
+    }
+    if (!foundEntities.includes('模型定价')) {
+      strongHits++;
+      foundEntities.push('模型定价');
+    }
+  }
+
+  // Without at least one strong domain term, cap auxiliary contribution at 0.5 so generic posts
+  // ("Vue3 开源发布", "pet video editor") cannot stack generic words to slip past Tier 2=76.
+  const effectiveHits = strongHits > 0 ? strongHits + Math.min(2, auxHits * 0.5) : Math.min(0.5, auxHits * 0.5);
+
+  let scoreA = Math.min(96, baseByTier + effectiveHits * 4 + (item.snippet.length > 60 ? 4 : 0));
+  let scoreB = Math.min(95, baseByTier + effectiveHits * 3.5 + (source.tier === 1 ? 3 : 1));
+
+  // Filter low-content filler posts (e.g. smol.ai "not much happened today") on Tier 2/3.
+  if (source.tier >= 2 && LOW_SIGNAL_FILLER_PATTERNS.some((re) => re.test(text))) {
+    scoreA = Math.min(scoreA, 68);
+    scoreB = Math.min(scoreB, 68);
+  }
   const negWords = ['争议', '投诉', '避雷', '暴跌', '漏洞', '处罚', '风险', 'breach', 'outage'];
   const posWords = ['新高', '增长', '开源', '突破', '降本', '发布', 'launch', 'record'];
   const sentiment: 'positive' | 'neutral' | 'negative' = negWords.some((w) => text.includes(w))
@@ -201,7 +349,9 @@ export async function generatePerspectivesForEvent(
   const lenses = listAllLenses();
   let createdCount = 0;
 
-  const eventText = `${event.title} ${event.summary} ${event.entities.join(' ')} ${event.category}`.toLowerCase();
+  // Match keywords/entities against event content + extracted entities (not source category labels
+  // like "T5·A股量化" or "T3·OPC/出海", which would otherwise match off-topic posts from broad feeds).
+  const eventText = `${event.title} ${event.summary} ${event.entities.join(' ')}`.toLowerCase();
 
   for (const org of orgs) {
     // Respect tenant scope isolation: private tenant events only go to that tenant's orgs!
@@ -214,10 +364,10 @@ export async function generatePerspectivesForEvent(
     const effective = getEffectiveLensPolicy(org.id);
     const allRedlines = Array.from(new Set([...lens.redlineKeywords, ...(effective?.inheritedRedlines || [])]));
 
-    // Check keyword/entity overlap
-    const kwHits = lens.keywords.filter((k) => eventText.includes(k.toLowerCase()));
-    const entHits = lens.entities.filter((e) => eventText.includes(e.toLowerCase()));
-    const redlineHits = allRedlines.filter((r) => eventText.includes(r.toLowerCase()));
+    // Check keyword/entity overlap (boundary-safe for ASCII acronyms, substring for CJK)
+    const kwHits = lens.keywords.filter((k) => matchesSignalTerm(eventText, k));
+    const entHits = lens.entities.filter((e) => matchesSignalTerm(eventText, e));
+    const redlineHits = allRedlines.filter((r) => matchesSignalTerm(eventText, r));
 
     const relevanceRaw = Math.min(99, kwHits.length * 16 + entHits.length * 22 + redlineHits.length * 30 + (event.category.includes('AI') && org.roleType === 'personal' ? 28 : 0));
 
@@ -414,7 +564,7 @@ export async function runIngestionForSources(
       if (dup) continue;
 
       const scored = await dualScoreItem(item, src);
-      const passed = scored.scoreA >= threshold - 4 && scored.avgScore >= threshold;
+      const passed = passesTierGate(scored, threshold);
       if (!passed) continue;
 
       accepted++;

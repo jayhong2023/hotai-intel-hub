@@ -9,7 +9,7 @@
     "dev:web": "vite",
     "build": "vite build",
     "start": "tsx server/index.ts",
-    "test": "tsx scripts/test-dedupe.ts",
+    "test": "tsx scripts/test-dedupe.ts && tsx scripts/test-scoring.ts",
     "test:e2e": "tsx scripts/e2e-verify.ts",
     "typecheck": "tsc --noEmit"
   },

@@ -35,8 +35,8 @@ CREATE TABLE IF NOT EXISTS lenses (
   redline_keywords TEXT[] NOT NULL DEFAULT '{}',
   interest_embedding vector(1536),
   tier1_threshold INT NOT NULL DEFAULT 60,
-  tier2_threshold INT NOT NULL DEFAULT 70,
-  tier3_threshold INT NOT NULL DEFAULT 76,
+  tier2_threshold INT NOT NULL DEFAULT 76,
+  tier3_threshold INT NOT NULL DEFAULT 80,
   prompt_standard TEXT NOT NULL,
   perspective_prompt TEXT NOT NULL,
   alpha_global_heat REAL NOT NULL DEFAULT 0.4,
@@ -49,8 +49,14 @@ CREATE TABLE IF NOT EXISTS sources (
   org_id TEXT,
   name TEXT NOT NULL,
   url TEXT NOT NULL,
-  connector_type TEXT NOT NULL,
+  url_canon TEXT,
+  connector_type TEXT NOT NULL CHECK (connector_type IN ('rss', 'web', 'api', 'social_bridge', 'internal')),
   category TEXT NOT NULL,
+  topic TEXT NOT NULL DEFAULT '' CHECK (topic IN ('', 'T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7')),
+  tags TEXT[] NOT NULL DEFAULT '{}', -- 对应 SQLite sources.tags_json
+  language TEXT NOT NULL DEFAULT '' CHECK (language IN ('', 'zh', 'en', 'multi')),
+  review_required BOOLEAN NOT NULL DEFAULT FALSE,
+  preset_managed BOOLEAN NOT NULL DEFAULT FALSE,
   tier SMALLINT NOT NULL CHECK (tier IN (1, 2, 3)),
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
   last_fetched_at TIMESTAMPTZ,
@@ -83,6 +89,9 @@ CREATE TABLE IF NOT EXISTS event_articles (
   source_tier SMALLINT NOT NULL CHECK (source_tier IN (1, 2, 3)),
   title TEXT NOT NULL,
   url TEXT NOT NULL,
+  url_canon TEXT,
+  title_hash TEXT,
+  canonical_id TEXT,
   snippet TEXT NOT NULL DEFAULT '',
   published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   score_a REAL NOT NULL,
@@ -91,7 +100,30 @@ CREATE TABLE IF NOT EXISTS event_articles (
   passed BOOLEAN NOT NULL DEFAULT TRUE
 );
 
+-- ============================================================
+-- 幂等列升级（兼容已有 PostgreSQL 实例平滑升级到 v1.1 三键去重与信源元数据）
+-- ============================================================
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS url_canon TEXT;
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS topic TEXT NOT NULL DEFAULT '';
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS language TEXT NOT NULL DEFAULT '';
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS review_required BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE sources ADD COLUMN IF NOT EXISTS preset_managed BOOLEAN NOT NULL DEFAULT FALSE;
+
+ALTER TABLE event_articles ADD COLUMN IF NOT EXISTS url_canon TEXT;
+ALTER TABLE event_articles ADD COLUMN IF NOT EXISTS title_hash TEXT;
+ALTER TABLE event_articles ADD COLUMN IF NOT EXISTS canonical_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_pg_orgs_tenant ON organizations(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_pg_sources_tenant ON sources(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_pg_sources_url_canon ON sources(url_canon);
+CREATE INDEX IF NOT EXISTS idx_pg_sources_preset_managed ON sources(tenant_id, preset_managed) WHERE tenant_id = '__global__';
+CREATE INDEX IF NOT EXISTS idx_pg_events_tenant_scope ON events(tenant_scope, last_updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pg_event_articles_event ON event_articles(event_id);
+CREATE INDEX IF NOT EXISTS idx_pg_event_articles_url_canon ON event_articles(url_canon);
+CREATE INDEX IF NOT EXISTS idx_pg_event_articles_canonical ON event_articles(canonical_id);
+CREATE INDEX IF NOT EXISTS idx_pg_event_articles_title_hash ON event_articles(title_hash, published_at);
+CREATE INDEX IF NOT EXISTS idx_pg_event_articles_tenant_scope ON event_articles(tenant_scope, published_at DESC);
 
 CREATE TABLE IF NOT EXISTS org_perspectives (
   id TEXT PRIMARY KEY,
@@ -185,6 +217,10 @@ CREATE TABLE IF NOT EXISTS preset_templates (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE INDEX IF NOT EXISTS idx_pg_perspectives_org ON org_perspectives(org_id);
+CREATE INDEX IF NOT EXISTS idx_pg_scheduler_logs_started ON scheduler_logs(started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pg_push_logs_created ON push_logs(created_at DESC);
+
 -- ============================================================
 -- 多租户行级安全隔离 (Row-Level Security)
 -- 应用层每次查询前执行: SET LOCAL app.current_tenant_id = '<tenant_id>';
@@ -198,26 +234,34 @@ ALTER TABLE org_perspectives ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_logs ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS tenant_isolation_orgs ON organizations;
 CREATE POLICY tenant_isolation_orgs ON organizations
   USING (tenant_id = current_setting('app.current_tenant_id', true));
 
+DROP POLICY IF EXISTS tenant_isolation_lenses ON lenses;
 CREATE POLICY tenant_isolation_lenses ON lenses
   USING (tenant_id = current_setting('app.current_tenant_id', true));
 
+DROP POLICY IF EXISTS tenant_or_global_sources ON sources;
 CREATE POLICY tenant_or_global_sources ON sources
   USING (tenant_id = '__global__' OR tenant_id = current_setting('app.current_tenant_id', true));
 
+DROP POLICY IF EXISTS tenant_or_global_events ON events;
 CREATE POLICY tenant_or_global_events ON events
   USING (tenant_scope = '__global__' OR tenant_scope = current_setting('app.current_tenant_id', true));
 
+DROP POLICY IF EXISTS tenant_or_global_event_articles ON event_articles;
 CREATE POLICY tenant_or_global_event_articles ON event_articles
   USING (tenant_scope = '__global__' OR tenant_scope = current_setting('app.current_tenant_id', true));
 
+DROP POLICY IF EXISTS tenant_isolation_perspectives ON org_perspectives;
 CREATE POLICY tenant_isolation_perspectives ON org_perspectives
   USING (tenant_id = current_setting('app.current_tenant_id', true));
 
+DROP POLICY IF EXISTS tenant_isolation_push ON push_channels;
 CREATE POLICY tenant_isolation_push ON push_channels
   USING (tenant_id = current_setting('app.current_tenant_id', true));
 
+DROP POLICY IF EXISTS tenant_isolation_push_logs ON push_logs;
 CREATE POLICY tenant_isolation_push_logs ON push_logs
   USING (tenant_id = current_setting('app.current_tenant_id', true));

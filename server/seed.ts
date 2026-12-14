@@ -77,6 +77,59 @@ export function loadGlobalSourcesFromPersonalPreset(): GlobalSourceSeed[] {
     });
 }
 
+export interface PersonalLensSeed {
+  name: string;
+  description: string;
+  keywords: string[];
+  entities: string[];
+  redlineKeywords: string[];
+  tier1Threshold: number;
+  tier2Threshold: number;
+  tier3Threshold: number;
+  promptStandard: string;
+  perspectivePrompt: string;
+  alphaGlobalHeat: number;
+  betaRelevance: number;
+}
+
+/**
+ * Reads the default personal lens from presets/personal-ai.json so seed.ts and the built-in
+ * personal preset stay in sync (single source of truth for keywords/entities/redlines/thresholds).
+ */
+export function loadPersonalLensFromPreset(): PersonalLensSeed {
+  const presetPath = path.join(process.cwd(), PERSONAL_PRESET_RELATIVE_PATH);
+  const raw = JSON.parse(fs.readFileSync(presetPath, 'utf8')) as {
+    roles?: Array<{ key?: string; lens?: Partial<PersonalLensSeed> }>;
+  };
+  const role = raw.roles?.find((r) => r.key === 'personal-researcher') || raw.roles?.[0];
+  const lens = role?.lens || {};
+  return {
+    name: typeof lens.name === 'string' && lens.name.trim() ? lens.name : '个人 AI 实战与 7 大主题雷达滤镜',
+    description:
+      typeof lens.description === 'string'
+        ? lens.description
+        : 'Tier 1 官方一手门槛 60 分、Tier 2 聚合社区门槛 76 分；过滤泛资讯噪音',
+    keywords: Array.isArray(lens.keywords) ? lens.keywords.map(String) : ['AI', 'Agent', 'LLM', 'MCP'],
+    entities: Array.isArray(lens.entities) ? lens.entities.map(String) : ['OpenAI', 'Anthropic', 'OpenRouter'],
+    redlineKeywords: Array.isArray(lens.redlineKeywords)
+      ? lens.redlineKeywords.map(String)
+      : ['重大安全漏洞', 'API停服', '开源协议变更', '供应链投毒'],
+    tier1Threshold: typeof lens.tier1Threshold === 'number' ? lens.tier1Threshold : 60,
+    tier2Threshold: typeof lens.tier2Threshold === 'number' ? lens.tier2Threshold : 76,
+    tier3Threshold: typeof lens.tier3Threshold === 'number' ? lens.tier3Threshold : 80,
+    promptStandard:
+      typeof lens.promptStandard === 'string'
+        ? lens.promptStandard
+        : '优先收录一手官方技术博客、可用 API/开源权重发布与真实工程基准；过滤营销水文与二手转述。',
+    perspectivePrompt:
+      typeof lens.perspectivePrompt === 'string'
+        ? lens.perspectivePrompt
+        : '用“成熟度标签 + 一句话核心结论 + 对个人构建者的可执行建议”输出解读。',
+    alphaGlobalHeat: typeof lens.alphaGlobalHeat === 'number' ? lens.alphaGlobalHeat : 0.45,
+    betaRelevance: typeof lens.betaRelevance === 'number' ? lens.betaRelevance : 0.55,
+  };
+}
+
 export function getWorkspaceModeState(): WorkspaceModeState {
   const db = getDb();
   const saved = getAppSetting<{ personalPureMode?: boolean; updatedAt?: string }>('workspace_mode', {
@@ -107,7 +160,7 @@ export function ensurePersonalSpace(): void {
   `).run(
     PERSONAL_TENANT_ID,
     '我的个人 AI 情报空间',
-    '纯净零干扰个人 AI 热点与前沿趋势聚合台，内置 20 个实测一手与社区信源',
+    '纯净零干扰个人 AI 热点与前沿趋势聚合台，内置 36 个实测一手与社区信源',
     now
   );
 
@@ -121,22 +174,28 @@ export function ensurePersonalSpace(): void {
     '聚合全球 AI 模型发布、开源项目、Agent 架构与工程实践'
   );
 
+  const personalLens = loadPersonalLensFromPreset();
   db.prepare(`
     INSERT OR IGNORE INTO lenses (
       id, org_id, name, description, keywords_json, entities_json, redline_keywords_json,
       tier1_threshold, tier2_threshold, tier3_threshold, prompt_standard, perspective_prompt,
       alpha_global_heat, beta_relevance
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 76, 80, ?, ?, 0.45, 0.55)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     'lens-personal-ai',
     PERSONAL_ORG_ID,
-    'AI 实战与前沿趋势滤镜',
-    'Tier 1 官方一手门槛 60 分、Tier 2 聚合社区门槛 76 分；只保留模型发布、开源架构与 Agent 落地高信噪比情报',
-    JSON.stringify(['AI', 'Agent', '大模型', '开源', 'MCP', '多模态', '推理', 'Claude', 'Gemini', 'DeepSeek', 'Qwen', 'Mistral', 'FLUX', 'API']),
-    JSON.stringify(['OpenAI', 'Anthropic', 'Google', 'DeepMind', 'DeepSeek', 'Qwen', 'Mistral', 'BFL', 'OpenRouter', 'Hugging Face']),
-    JSON.stringify(['开源协议变更', '重大安全漏洞', 'API停服', '供应链投毒']),
-    '优先收录一手官方技术博客、可用 API/开源权重发布与真实工程基准；过滤营销水文与二手转述。',
-    '用“成熟度标签 + 一句话核心结论 + 对个人构建者的可执行建议”输出解读。'
+    personalLens.name,
+    personalLens.description,
+    JSON.stringify(personalLens.keywords),
+    JSON.stringify(personalLens.entities),
+    JSON.stringify(personalLens.redlineKeywords),
+    personalLens.tier1Threshold,
+    personalLens.tier2Threshold,
+    personalLens.tier3Threshold,
+    personalLens.promptStandard,
+    personalLens.perspectivePrompt,
+    personalLens.alphaGlobalHeat,
+    personalLens.betaRelevance
   );
 
   // Seed/reconcile global sources from presets/personal-ai.json (single source of truth).
