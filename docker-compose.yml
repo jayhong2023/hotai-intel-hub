@@ -1,0 +1,43 @@
+# HotAI Intel Hub — 企业私有化一键部署编排 (Docker Compose)
+# 支持单容器内置 SQLite 快速试用，或对接下方 PostgreSQL + pgvector 生产集群
+services:
+  hotai-hub:
+    build: .
+    container_name: hotai-intel-hub
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ENV=production
+      - DEPLOY_MODE=private
+      - PORT=3001
+      - DB_PATH=/app/data/hotai.db
+      # 可切换为集团内网部署的 vLLM / Ollama / DeepSeek / 通义千问 OpenAI 兼容网关
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_BASE_URL=${LLM_BASE_URL:-https://api.deepseek.com/v1}
+      - LLM_FAST_MODEL=${LLM_FAST_MODEL:-deepseek-chat}
+      - LLM_STRONG_MODEL=${LLM_STRONG_MODEL:-deepseek-chat}
+      # 生产环境接入 PostgreSQL 时启用
+      - DATABASE_URL=postgresql://hotai:${PG_PASSWORD:-hotai_secret}@postgres:5432/hotai_intel
+    volumes:
+      - hotai_data:/app/data
+    depends_on:
+      - postgres
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: hotai-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=hotai_intel
+      - POSTGRES_USER=hotai
+      - POSTGRES_PASSWORD=${PG_PASSWORD:-hotai_secret}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/postgres_rls_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    ports:
+      - "5432:5432"
+
+volumes:
+  hotai_data:
+  pg_data:

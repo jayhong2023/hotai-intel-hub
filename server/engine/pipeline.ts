@@ -1,0 +1,421 @@
+import crypto from 'node:crypto';
+import {
+  getDb,
+  listAllLenses,
+  listOrganizations,
+  getLensByOrg,
+  listEventsWithArticles,
+} from '../db.ts';
+import type { Source, Lens, EventItem } from '../types.ts';
+import { crawlSource, type CrawledItem } from './crawler.ts';
+import { callLlmJson } from './llm.ts';
+
+const WINDOW_HOURS = 48;
+const HALF_LIFE_HOURS = 24;
+
+// Extract meaningful tokens for Chinese + English lightweight similarity clustering
+function tokenize(text: string): Set<string> {
+  const lower = text.toLowerCase();
+  const enWords = lower.match(/[a-z0-9]{3,}/g) || [];
+  const zhChars = lower.replace(/[^\u4e00-\u9fa5]/g, '');
+  const zhBigrams: string[] = [];
+  for (let i = 0; i < zhChars.length - 1; i++) {
+    zhBigrams.push(zhChars.slice(i, i + 2));
+  }
+  return new Set([...enWords, ...zhBigrams]);
+}
+
+function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const item of a) {
+    if (b.has(item)) inter++;
+  }
+  return inter / (a.size + b.size - inter);
+}
+
+// Compute AIHOT-style event heat: unique participants within 48h window + 24h half-life exponential decay
+export function computeEventHeat(articles: Array<{ sourceId: string; sourceTier: number; publishedAt: string; avgScore: number }>): {
+  globalHeat: number;
+  participantCount: number;
+} {
+  const now = Date.now();
+  // Deduplicate by independent sourceId (keep latest timestamp per participant)
+  const byParticipant = new Map<string, { tier: number; hoursAgo: number; avgScore: number }>();
+
+  for (const art of articles) {
+    const hrs = Math.max(0, (now - Date.parse(art.publishedAt)) / (3600 * 1000));
+    if (hrs > WINDOW_HOURS) continue;
+    const prev = byParticipant.get(art.sourceId);
+    if (!prev || hrs < prev.hoursAgo) {
+      byParticipant.set(art.sourceId, { tier: art.sourceTier, hoursAgo: hrs, avgScore: art.avgScore });
+    }
+  }
+
+  let heatSum = 0;
+  for (const p of byParticipant.values()) {
+    const tierWeight = p.tier === 1 ? 1.25 : p.tier === 2 ? 1.0 : 0.8;
+    const decay = Math.pow(0.5, p.hoursAgo / HALF_LIFE_HOURS);
+    heatSum += (p.avgScore * 0.45 + 18) * tierWeight * decay;
+  }
+
+  // Normalize gently into a clean 0-99.9 display scale
+  const participantCount = byParticipant.size;
+  const normalized = Math.min(99.5, Number((heatSum * (participantCount >= 2 ? 1 : 0.72)).toFixed(1)));
+  return { globalHeat: normalized, participantCount };
+}
+
+// Dual independent scoring (LLM when configured, deterministic heuristic fallback otherwise)
+async function dualScoreItem(
+  item: CrawledItem,
+  source: Source
+): Promise<{ scoreA: number; scoreB: number; avgScore: number; entities: string[]; summary: string; sentiment: 'positive' | 'neutral' | 'negative' }> {
+  const llmRes = await callLlmJson<{
+    scoreA: number;
+    scoreB: number;
+    summary: string;
+    entities: string[];
+    sentiment: 'positive' | 'neutral' | 'negative';
+  }>(
+    '你是资深行业情报编辑。请对输入资讯进行两次独立打分（scoreA侧重新闻价值与一手权威性，scoreB侧重商业/技术影响力，均为0-100），提炼一句中文摘要，提取3-6个实体关键词，并判断情感倾向(positive/neutral/negative)。严格输出JSON。',
+    `信源：${source.name} (L${source.tier})\n标题：${item.title}\n摘要：${item.snippet}`,
+    'fast'
+  );
+
+  if (llmRes && typeof llmRes.scoreA === 'number' && typeof llmRes.scoreB === 'number') {
+    const avg = Number(((llmRes.scoreA + llmRes.scoreB) / 2).toFixed(1));
+    return {
+      scoreA: llmRes.scoreA,
+      scoreB: llmRes.scoreB,
+      avgScore: avg,
+      entities: Array.isArray(llmRes.entities) ? llmRes.entities.slice(0, 6) : [source.category],
+      summary: llmRes.summary || item.snippet,
+      sentiment: llmRes.sentiment || 'neutral',
+    };
+  }
+
+  // Heuristic deterministic dual-scoring fallback
+  const text = `${item.title} ${item.snippet}`;
+  const baseByTier = source.tier === 1 ? 76 : source.tier === 2 ? 71 : 66;
+  const highSignalTerms = ['AI', 'Agent', 'LLM', 'MCP', '开源', 'OpenAI', 'Claude', 'Gemini', 'DeepSeek', '金价', '黄金', '古法金', '周大福', '老铺', '小红书', '财报', '政策', '大湾区', '酒店', '突破', '发布', 'release', 'model'];
+  let hits = 0;
+  const foundEntities: string[] = [];
+  for (const term of highSignalTerms) {
+    if (text.toLowerCase().includes(term.toLowerCase())) {
+      hits++;
+      foundEntities.push(term);
+    }
+  }
+  const scoreA = Math.min(96, baseByTier + hits * 4 + (item.snippet.length > 60 ? 4 : 0));
+  const scoreB = Math.min(95, baseByTier + hits * 3.5 + (source.tier === 1 ? 3 : 1));
+  const negWords = ['争议', '投诉', '避雷', '暴跌', '漏洞', '处罚', '风险', 'breach', 'outage'];
+  const posWords = ['新高', '增长', '开源', '突破', '降本', '发布', 'launch', 'record'];
+  const sentiment: 'positive' | 'neutral' | 'negative' = negWords.some((w) => text.includes(w))
+    ? 'negative'
+    : posWords.some((w) => text.toLowerCase().includes(w))
+      ? 'positive'
+      : 'neutral';
+
+  return {
+    scoreA: Number(scoreA.toFixed(1)),
+    scoreB: Number(scoreB.toFixed(1)),
+    avgScore: Number(((scoreA + scoreB) / 2).toFixed(1)),
+    entities: foundEntities.length > 0 ? foundEntities.slice(0, 6) : [source.category, source.name.split(' ')[0]],
+    summary: item.snippet.length > 15 ? item.snippet : item.title,
+    sentiment,
+  };
+}
+
+// Compute effective redline & keywords with parent org policy inheritance
+export function getEffectiveLensPolicy(orgId: string): {
+  lens: Lens;
+  inheritedRedlines: string[];
+  parentOrgName: string | null;
+} | null {
+  const lens = getLensByOrg(orgId);
+  if (!lens) return null;
+  const allOrgs = listOrganizations();
+  const org = allOrgs.find((o) => o.id === orgId);
+  let inheritedRedlines: string[] = [];
+  let parentOrgName: string | null = null;
+
+  if (org && org.inheritParentPolicies && org.parentId) {
+    const parentOrg = allOrgs.find((o) => o.id === org.parentId);
+    const parentLens = getLensByOrg(org.parentId);
+    if (parentOrg && parentLens) {
+      inheritedRedlines = parentLens.redlineKeywords;
+      parentOrgName = parentOrg.name;
+    }
+  }
+  return { lens, inheritedRedlines, parentOrgName };
+}
+
+export async function generatePerspectivesForEvent(event: EventItem): Promise<number> {
+  const db = getDb();
+  const orgs = listOrganizations();
+  const lenses = listAllLenses();
+  let createdCount = 0;
+
+  const eventText = `${event.title} ${event.summary} ${event.entities.join(' ')} ${event.category}`.toLowerCase();
+
+  for (const org of orgs) {
+    // Respect tenant scope isolation: private tenant events only go to that tenant's orgs!
+    if (event.tenantScope !== '__global__' && event.tenantScope !== org.tenantId) {
+      continue;
+    }
+    const lens = lenses.find((l) => l.orgId === org.id);
+    if (!lens) continue;
+
+    const effective = getEffectiveLensPolicy(org.id);
+    const allRedlines = Array.from(new Set([...lens.redlineKeywords, ...(effective?.inheritedRedlines || [])]));
+
+    // Check keyword/entity overlap
+    const kwHits = lens.keywords.filter((k) => eventText.includes(k.toLowerCase()));
+    const entHits = lens.entities.filter((e) => eventText.includes(e.toLowerCase()));
+    const redlineHits = allRedlines.filter((r) => eventText.includes(r.toLowerCase()));
+
+    const relevanceRaw = Math.min(99, kwHits.length * 16 + entHits.length * 22 + redlineHits.length * 30 + (event.category.includes('AI') && org.roleType === 'personal' ? 28 : 0));
+
+    // Skip irrelevant events so sub-orgs stay cleanly isolated (e.g., Hotel org skips gold craft news)
+    if (relevanceRaw < 24 && redlineHits.length === 0) continue;
+
+    const isRedline = redlineHits.length > 0;
+    const urgencyBoost = isRedline ? 18 : 0;
+    const finalScore = Math.min(
+      99.9,
+      Number((lens.alphaGlobalHeat * event.globalHeat + lens.betaRelevance * relevanceRaw + urgencyBoost).toFixed(1))
+    );
+
+    // Optional LLM role-specific interpretation
+    const llmView = await callLlmJson<{ impactSummary: string; actionAdvice: string }>(
+      `你是服务于【${org.name}】的情报分析师。评审要求：${lens.perspectivePrompt}。请严格返回JSON: {"impactSummary":"...", "actionAdvice":"..."}`,
+      `事件标题：${event.title}\n事实摘要：${event.summary}\n命中关键词：${[...kwHits, ...entHits].join(', ')}\n红线命中：${redlineHits.join(', ') || '无'}`,
+      'strong'
+    );
+
+    const matchedDesc = [...entHits, ...kwHits].slice(0, 4).join('、') || event.category;
+    const impactSummary =
+      llmView?.impactSummary ||
+      (isRedline
+        ? `【${org.name} · 红线预警】命中红线规则（${redlineHits.join('、')}）。事件已进入多源发酵期，需立即核查对本组织业务与声誉的直接波及。`
+        : `【${org.name}视角】该事件高度关联本组织关注主题（${matchedDesc}），综合全网热度 ${event.globalHeat} 与业务相关性 ${relevanceRaw}，具备明确跟进价值。`);
+
+    const actionAdvice =
+      llmView?.actionAdvice ||
+      (isRedline
+        ? `建议立即通知 ${org.name} 负责人复核风险口径，并在必要时点击“上报上级组织”联动处置。`
+        : `建议结合「${lens.name}」标准持续追踪该事件后续进展，纳入本周例会/日报重点议题。`);
+
+    const existing = db
+      .prepare('SELECT id FROM org_perspectives WHERE event_id = ? AND org_id = ?')
+      .get(event.id, org.id) as { id: string } | undefined;
+
+    if (existing) {
+      db.prepare(`
+        UPDATE org_perspectives
+        SET relevance_score = ?, final_score = ?, is_redline_alert = ?, impact_summary = ?, action_advice = ?
+        WHERE id = ?
+      `).run(relevanceRaw, finalScore, isRedline ? 1 : 0, impactSummary, actionAdvice, existing.id);
+    } else {
+      db.prepare(`
+        INSERT INTO org_perspectives (
+          id, event_id, org_id, lens_id, relevance_score, final_score, is_redline_alert, impact_summary, action_advice
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        `persp-${crypto.randomUUID().slice(0, 8)}`,
+        event.id,
+        org.id,
+        lens.id,
+        relevanceRaw,
+        finalScore,
+        isRedline ? 1 : 0,
+        impactSummary,
+        actionAdvice
+      );
+      createdCount++;
+    }
+  }
+
+  return createdCount;
+}
+
+export async function runIngestionForSources(sources: Source[]): Promise<{
+  sourcesProcessed: number;
+  itemsFetched: number;
+  articlesAccepted: number;
+  eventsUpdatedOrCreated: number;
+  details: Array<{ sourceId: string; name: string; status: string; fetched: number; accepted: number }>;
+}> {
+  const db = getDb();
+  let itemsFetched = 0;
+  let articlesAccepted = 0;
+  let eventsUpdatedOrCreated = 0;
+  const details: Array<{ sourceId: string; name: string; status: string; fetched: number; accepted: number }> = [];
+
+  for (const src of sources) {
+    if (!src.enabled) continue;
+    const { items, status } = await crawlSource(src);
+    itemsFetched += items.length;
+    let accepted = 0;
+
+    // Tiered threshold rule (AIHOT core mechanism)
+    const threshold = src.tier === 1 ? 60 : src.tier === 2 ? 70 : 76;
+
+    const existingEvents = listEventsWithArticles(src.tenantId === '__global__' ? undefined : src.tenantId);
+
+    for (const item of items) {
+      // L0 URL dedup
+      const dup = db.prepare('SELECT id FROM event_articles WHERE url = ? AND title = ?').get(item.url, item.title);
+      if (dup) continue;
+
+      const scored = await dualScoreItem(item, src);
+      const passed = scored.scoreA >= threshold - 4 && scored.avgScore >= threshold;
+      if (!passed) continue;
+
+      accepted++;
+      articlesAccepted++;
+
+      // Clustering: check similarity against existing events in 48h window
+      const itemTokens = tokenize(`${item.title} ${scored.entities.join(' ')}`);
+      let matchedEvent: EventItem | null = null;
+      let bestSim = 0;
+
+      for (const ev of existingEvents) {
+        if (ev.tenantScope !== src.tenantId && !(src.tenantId === '__global__' && ev.tenantScope === '__global__')) {
+          continue;
+        }
+        const evTokens = tokenize(`${ev.title} ${ev.entities.join(' ')}`);
+        const sim = jaccardSimilarity(itemTokens, evTokens);
+        if (sim > 0.28 && sim > bestSim) {
+          bestSim = sim;
+          matchedEvent = ev;
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const articleId = `art-${crypto.randomUUID().slice(0, 8)}`;
+
+      if (matchedEvent) {
+        db.prepare(`
+          INSERT INTO event_articles (
+            id, event_id, source_id, source_name, source_tier, title, url, snippet, published_at, score_a, score_b, avg_score, passed
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(
+          articleId,
+          matchedEvent.id,
+          src.id,
+          src.name,
+          src.tier,
+          item.title,
+          item.url,
+          item.snippet,
+          item.publishedAt,
+          scored.scoreA,
+          scored.scoreB,
+          scored.avgScore
+        );
+
+        const mergedEntities = Array.from(new Set([...matchedEvent.entities, ...scored.entities])).slice(0, 8);
+        const allArts = [
+          ...matchedEvent.articles,
+          { sourceId: src.id, sourceTier: src.tier, publishedAt: item.publishedAt, avgScore: scored.avgScore },
+        ];
+        const { globalHeat, participantCount } = computeEventHeat(allArts);
+
+        db.prepare(`
+          UPDATE events SET entities_json = ?, global_heat = ?, participant_count = ?, last_updated_at = ?
+          WHERE id = ?
+        `).run(JSON.stringify(mergedEntities), globalHeat, participantCount, nowIso, matchedEvent.id);
+
+        matchedEvent.entities = mergedEntities;
+        matchedEvent.globalHeat = globalHeat;
+        matchedEvent.participantCount = participantCount;
+        await generatePerspectivesForEvent(matchedEvent);
+        eventsUpdatedOrCreated++;
+      } else {
+        const eventId = `evt-${crypto.randomUUID().slice(0, 8)}`;
+        const { globalHeat, participantCount } = computeEventHeat([
+          { sourceId: src.id, sourceTier: src.tier, publishedAt: item.publishedAt, avgScore: scored.avgScore },
+        ]);
+
+        db.prepare(`
+          INSERT INTO events (
+            id, tenant_scope, title, summary, category, entities_json, global_heat, participant_count, sentiment, first_seen_at, last_updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          eventId,
+          src.tenantId,
+          item.title,
+          scored.summary,
+          src.category,
+          JSON.stringify(scored.entities),
+          globalHeat,
+          participantCount,
+          scored.sentiment,
+          item.publishedAt,
+          nowIso
+        );
+
+        db.prepare(`
+          INSERT INTO event_articles (
+            id, event_id, source_id, source_name, source_tier, title, url, snippet, published_at, score_a, score_b, avg_score, passed
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        `).run(
+          articleId,
+          eventId,
+          src.id,
+          src.name,
+          src.tier,
+          item.title,
+          item.url,
+          item.snippet,
+          item.publishedAt,
+          scored.scoreA,
+          scored.scoreB,
+          scored.avgScore
+        );
+
+        const newEvent: EventItem = {
+          id: eventId,
+          tenantScope: src.tenantId,
+          title: item.title,
+          summary: scored.summary,
+          category: src.category,
+          entities: scored.entities,
+          globalHeat,
+          participantCount,
+          sentiment: scored.sentiment,
+          firstSeenAt: item.publishedAt,
+          lastUpdatedAt: nowIso,
+          articles: [],
+        };
+        existingEvents.push(newEvent);
+        await generatePerspectivesForEvent(newEvent);
+        eventsUpdatedOrCreated++;
+      }
+    }
+
+    db.prepare('UPDATE sources SET last_fetched_at = ?, last_status = ?, item_count = item_count + ? WHERE id = ?').run(
+      new Date().toISOString(),
+      status,
+      accepted,
+      src.id
+    );
+
+    details.push({
+      sourceId: src.id,
+      name: src.name,
+      status,
+      fetched: items.length,
+      accepted,
+    });
+  }
+
+  return {
+    sourcesProcessed: details.length,
+    itemsFetched,
+    articlesAccepted,
+    eventsUpdatedOrCreated,
+    details,
+  };
+}
