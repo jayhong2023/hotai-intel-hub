@@ -1,7 +1,16 @@
-import { loadDotEnv, saveEnvVars, hasEnvFile } from '../env.ts';
+import { loadDotEnv, saveEnvVars, hasEnvFile, EnvValidationError } from '../env.ts';
 
 // Ensure .env is loaded before reading process.env
 loadDotEnv();
+
+const CONTROL_CHARS_RE = /[\r\n\0\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+export class LlmConfigValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LlmConfigValidationError';
+  }
+}
 
 export interface LlmConfig {
   apiKey: string;
@@ -23,6 +32,17 @@ function maskApiKey(key: string): string {
   return `${key.slice(0, 5)}****${key.slice(-4)}`;
 }
 
+function assertOptionalStringField(value: unknown, fieldName: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') {
+    throw new LlmConfigValidationError(`${fieldName} must be a string`);
+  }
+  if (CONTROL_CHARS_RE.test(value)) {
+    throw new LlmConfigValidationError(`${fieldName} must not contain newlines or control characters`);
+  }
+  return value.trim();
+}
+
 export function getLlmStatus() {
   return {
     configured: Boolean(runtimeConfig.apiKey),
@@ -35,29 +55,61 @@ export function getLlmStatus() {
   };
 }
 
-export function updateLlmConfig(patch: Partial<LlmConfig> & { clearApiKey?: boolean }) {
-  if (patch.clearApiKey) {
-    runtimeConfig.apiKey = '';
-  } else if (patch.apiKey !== undefined && patch.apiKey.trim()) {
-    runtimeConfig.apiKey = patch.apiKey.trim();
+export function updateLlmConfig(rawPatch: unknown) {
+  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+    throw new LlmConfigValidationError('Request body must be a JSON object');
   }
-  if (patch.baseUrl !== undefined && patch.baseUrl.trim()) {
-    runtimeConfig.baseUrl = patch.baseUrl.trim().replace(/\/$/, '');
-  }
-  if (patch.fastModel !== undefined && patch.fastModel.trim()) {
-    runtimeConfig.fastModel = patch.fastModel.trim();
-  }
-  if (patch.strongModel !== undefined && patch.strongModel.trim()) {
-    runtimeConfig.strongModel = patch.strongModel.trim();
+  const patch = rawPatch as Record<string, unknown>;
+
+  if (patch.clearApiKey !== undefined && typeof patch.clearApiKey !== 'boolean') {
+    throw new LlmConfigValidationError('clearApiKey must be a boolean');
   }
 
-  // Persist to .env so settings survive restarts
-  saveEnvVars({
-    LLM_API_KEY: runtimeConfig.apiKey,
-    LLM_BASE_URL: runtimeConfig.baseUrl,
-    LLM_FAST_MODEL: runtimeConfig.fastModel,
-    LLM_STRONG_MODEL: runtimeConfig.strongModel,
-  });
+  const nextApiKeyInput = assertOptionalStringField(patch.apiKey, 'apiKey');
+  const nextBaseUrlInput = assertOptionalStringField(patch.baseUrl, 'baseUrl');
+  const nextFastModelInput = assertOptionalStringField(patch.fastModel, 'fastModel');
+  const nextStrongModelInput = assertOptionalStringField(patch.strongModel, 'strongModel');
+
+  let validatedBaseUrl = runtimeConfig.baseUrl;
+  if (nextBaseUrlInput !== undefined && nextBaseUrlInput.length > 0) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(nextBaseUrlInput);
+    } catch {
+      throw new LlmConfigValidationError('baseUrl must be a valid http:// or https:// URL');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new LlmConfigValidationError('baseUrl protocol must be http: or https:');
+    }
+    validatedBaseUrl = nextBaseUrlInput.replace(/\/$/, '');
+  }
+
+  const nextConfig: LlmConfig = {
+    apiKey: patch.clearApiKey ? '' : nextApiKeyInput ? nextApiKeyInput : runtimeConfig.apiKey,
+    baseUrl: validatedBaseUrl,
+    fastModel: nextFastModelInput ? nextFastModelInput : runtimeConfig.fastModel,
+    strongModel: nextStrongModelInput ? nextStrongModelInput : runtimeConfig.strongModel,
+  };
+
+  try {
+    // Persist to .env BEFORE mutating runtimeConfig so invalid values never leave dirty state
+    saveEnvVars({
+      LLM_API_KEY: nextConfig.apiKey,
+      LLM_BASE_URL: nextConfig.baseUrl,
+      LLM_FAST_MODEL: nextConfig.fastModel,
+      LLM_STRONG_MODEL: nextConfig.strongModel,
+    });
+  } catch (err) {
+    if (err instanceof EnvValidationError) {
+      throw new LlmConfigValidationError(err.message);
+    }
+    throw err;
+  }
+
+  runtimeConfig.apiKey = nextConfig.apiKey;
+  runtimeConfig.baseUrl = nextConfig.baseUrl;
+  runtimeConfig.fastModel = nextConfig.fastModel;
+  runtimeConfig.strongModel = nextConfig.strongModel;
 
   return getLlmStatus();
 }

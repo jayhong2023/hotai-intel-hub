@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { crawlSource } from '../server/engine/crawler.ts';
+import { dualScoreItem, DEFAULT_TIER_THRESHOLDS } from '../server/engine/pipeline.ts';
 import { shouldRunDailyPush } from '../server/engine/scheduler.ts';
 import { computeFeishuSignature } from '../server/integrations/pusher.ts';
 import type { SchedulerConfig, Source } from '../server/types.ts';
@@ -392,7 +393,7 @@ async function run() {
     assert.equal(badImport.status, 400);
     assert.ok(badImport.data.errors.length > 0);
 
-    // Valid custom preset import
+    // Valid custom preset import (includes primaryEntity inside redlineKeywords for regression test)
     const customPreset = {
       id: 'custom_ai_saas_e2e_v1',
       name: '自定义 SaaS 情报模板',
@@ -400,7 +401,7 @@ async function run() {
       industry: '企业软件 SaaS',
       description: 'E2E 校验导入的自定义模板',
       tenant: {
-        defaultName: '示例 SaaS 团队',
+        defaultName: '示例SaaS 团队',
         defaultSlug: 'demo-saas-team',
         primaryEntity: '示例SaaS',
         type: 'org',
@@ -424,9 +425,9 @@ async function run() {
             description: '追踪 AI 产品发布',
             keywords: ['AI', 'Agent', 'SaaS', 'API'],
             entities: ['示例SaaS', 'OpenAI'],
-            redlineKeywords: ['故障', '安全漏洞'],
+            redlineKeywords: ['示例SaaS故障', '安全漏洞'],
             tier1Threshold: 60,
-            tier2Threshold: 75,
+            tier2Threshold: 76,
             tier3Threshold: 80,
             promptStandard: '关注一手产品发布与定价变化。',
             perspectivePrompt: '从产品经理视角给出功能跟进建议。',
@@ -451,7 +452,39 @@ async function run() {
     assert.equal(goodImport.status, 200);
     assert.equal(goodImport.data.preset.id, 'custom_ai_saas_e2e_v1');
 
-    // Apply CTF Preset with 5-second entity replacement ("周大福" -> "老凤祥") + Demo Single-Group mode + all 4 roles
+    // Regression: Built-in preset ID must NOT be overwritable via /api/presets/import
+    const builtInOverwrite = await req<{ ok: boolean; errors: string[] }>('/api/presets/import', {
+      method: 'POST',
+      body: JSON.stringify({ ...customPreset, id: 'personal_ai_radar_v1' }),
+    });
+    assert.equal(builtInOverwrite.status, 400, 'Built-in preset ID overwrite must be rejected with 400');
+    const builtInOverwrite2 = await req<{ ok: boolean; errors: string[] }>('/api/presets/import', {
+      method: 'POST',
+      body: JSON.stringify({ ...customPreset, id: 'enterprise_retail_jewelry_ctf_v1' }),
+    });
+    assert.equal(builtInOverwrite2.status, 400, 'Built-in CTF preset ID overwrite must be rejected with 400');
+
+    // Regression: Apply custom preset with entityReplacement -> verify redlineKeywords replaced
+    const applyCustom = await req<{ ok: boolean; rootOrgId: string }>('/api/presets/apply', {
+      method: 'POST',
+      body: JSON.stringify({
+        presetId: 'custom_ai_saas_e2e_v1',
+        entityReplacement: '星云SaaS',
+      }),
+    });
+    assert.equal(applyCustom.status, 200);
+    const customLensRes = await req<{ lens: { redlineKeywords: string[] } }>(`/api/orgs/${applyCustom.data.rootOrgId}/lens`);
+    assert.ok(
+      customLensRes.data.lens.redlineKeywords.includes('星云SaaS故障'),
+      'Entity replacement must update redlineKeywords'
+    );
+    assert.ok(
+      !customLensRes.data.lens.redlineKeywords.includes('示例SaaS故障'),
+      'Old entity must be replaced in redlineKeywords'
+    );
+
+    // Apply CTF Preset with 5-second entity replacement ("周大福" -> "老凤祥") + Demo Single-Group mode
+    // Pass ONLY optional role key to also verify server enforces the 3 required roles automatically!
     const applyDemo = await req<{
       ok: boolean;
       tenant: { id: string; name: string };
@@ -468,7 +501,7 @@ async function run() {
       body: JSON.stringify({
         presetId: 'enterprise_retail_jewelry_ctf_v1',
         entityReplacement: '老凤祥',
-        selectedRoleKeys: ['hq-strategy', 'brand-marketing', 'rd-supply-chain', 'store-ecom-live'],
+        selectedRoleKeys: ['store-ecom-live'],
         pushDeliveryMode: 'demo_single_group',
         demoWebhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/demo-replace-single-group',
         demoSecret: 'demo-single-secret-1234',
@@ -477,12 +510,22 @@ async function run() {
     assert.equal(applyDemo.status, 200);
     assert.equal(applyDemo.data.ok, true);
     assert.ok(applyDemo.data.tenant.name.includes('老凤祥'), `Expected entity replacement in tenant name, got ${applyDemo.data.tenant.name}`);
-    assert.equal(applyDemo.data.organizations.length, 4);
+    assert.equal(applyDemo.data.organizations.length, 4, 'Server must auto-include 3 required roles + 1 selected optional role = 4');
     assert.equal(applyDemo.data.lensesCreated, 4);
     assert.equal(applyDemo.data.pushChannelsCreated, 4);
     assert.equal(applyDemo.data.pushDeliveryMode, 'demo_single_group');
     assert.ok(applyDemo.data.reusedFactEventsCount > 0, 'Must reuse existing shared fact events without re-crawling');
     assert.ok(applyDemo.data.perspectivesGenerated > 0, 'Must generate multi-role perspectives from reused shared facts');
+
+    // Regression: Verify social_bridge URLs had "周大福" replaced with "老凤祥"
+    const brandOrgForBridge = applyDemo.data.organizations.find((o) => o.code === 'CTF-BRAND')!;
+    const liveOrgForBridge = applyDemo.data.organizations.find((o) => o.code === 'CTF-LIVE')!;
+    const brandSourcesRes = await req<{ sources: Source[] }>(`/api/orgs/${brandOrgForBridge.id}/sources`);
+    const xhsBridge = brandSourcesRes.data.sources.find((s) => s.connectorType === 'social_bridge');
+    assert.ok(xhsBridge && xhsBridge.url.includes('老凤祥') && !xhsBridge.url.includes('周大福'), `social_bridge URL must replace entity: ${xhsBridge?.url}`);
+    const liveSourcesRes = await req<{ sources: Source[] }>(`/api/orgs/${liveOrgForBridge.id}/sources`);
+    const douyinBridge = liveSourcesRes.data.sources.find((s) => s.connectorType === 'social_bridge');
+    assert.ok(douyinBridge && douyinBridge.url.includes('老凤祥') && !douyinBridge.url.includes('周大福'), `douyin social_bridge URL must replace entity: ${douyinBridge?.url}`);
 
     // Verify lens has replaced entity "老凤祥"
     const hqOrg = applyDemo.data.organizations[0];
@@ -542,7 +585,100 @@ async function run() {
     assert.equal(p0.data.channels[0].deliveryMode, 'prod_multi_group');
 
     console.log(
-      `[PASS] 8. Preset Engine E2E verified (import + entity replace "周大福"->"老凤祥" + demo_single_group "[角色名]" + prod_multi_group + reusedFactEvents=${applyDemo.data.reusedFactEventsCount}, perspectives=${applyDemo.data.perspectivesGenerated})`
+      `[PASS] 8. Preset Engine E2E verified (import + built-in guard + entity replace "周大福"->"老凤祥" incl. bridge:// & redlineKeywords + demo_single_group "[角色名]" + prod_multi_group + reusedFactEvents=${applyDemo.data.reusedFactEventsCount}, perspectives=${applyDemo.data.perspectivesGenerated})`
+    );
+
+    // ---------------------------------------------------------
+    // 7. Security & Review Fix Regressions (B1 .env injection, B2 Tier2=76, Cross-org push isolation, Single-org lastPushDate)
+    // ---------------------------------------------------------
+    const envPath = path.join(process.cwd(), '.env');
+    const envExistedBefore = fs.existsSync(envPath);
+    const envBeforeContent = envExistedBefore ? fs.readFileSync(envPath, 'utf8') : null;
+
+    // B1: Reject newline injection, non-string types, and non-http protocols with HTTP 400
+    const injectRes = await req<{ error: string }>('/api/settings/llm', {
+      method: 'PUT',
+      body: JSON.stringify({ baseUrl: 'https://api.deepseek.com/v1\nINJECTED_EVIL=1' }),
+    });
+    assert.equal(injectRes.status, 400, 'Newline injection in baseUrl must return 400');
+
+    const badTypeRes = await req<{ error: string }>('/api/settings/llm', {
+      method: 'PUT',
+      body: JSON.stringify({ baseUrl: 12345 }),
+    });
+    assert.equal(badTypeRes.status, 400, 'Non-string baseUrl must return 400 (not 500)');
+
+    const badProtoRes = await req<{ error: string }>('/api/settings/llm', {
+      method: 'PUT',
+      body: JSON.stringify({ baseUrl: 'file:///etc/passwd' }),
+    });
+    assert.equal(badProtoRes.status, 400, 'Non-http(s) baseUrl must return 400');
+
+    if (envExistedBefore) {
+      assert.equal(fs.readFileSync(envPath, 'utf8'), envBeforeContent, '.env must remain completely untouched after rejected updates');
+    } else {
+      assert.equal(fs.existsSync(envPath), false, '.env must NOT be created after rejected updates');
+    }
+
+    // B2: Verify Tier 2 threshold = 76 filters 0-hit noise while passing high-signal Tier 2 & Tier 1
+    assert.equal(DEFAULT_TIER_THRESHOLDS[1], 60);
+    assert.equal(DEFAULT_TIER_THRESHOLDS[2], 76);
+    assert.equal(DEFAULT_TIER_THRESHOLDS[3], 80);
+    const tier2Src = makeTempSource({ name: 'Community Noise Test', url: 'https://example.com/rss', connectorType: 'rss', tier: 2 });
+    const tier1Src = makeTempSource({ name: 'Official Primary Test', url: 'https://openai.com/news/rss.xml', connectorType: 'rss', tier: 1 });
+    const noisyScore = await dualScoreItem(
+      {
+        title: 'Weekly neighborhood coffee recipes and pastry guide',
+        url: 'https://example.com/coffee',
+        snippet: 'A casual roundup of local cafe pastries, latte art, and weekend weather notes for readers.',
+        publishedAt: new Date().toISOString(),
+      },
+      tier2Src
+    );
+    assert.ok(noisyScore.avgScore < 76, `0-hit Tier 2 noise must be < 76 threshold, got ${noisyScore.avgScore}`);
+    const signalScore = await dualScoreItem(
+      {
+        title: 'OpenAI releases new Agent API reasoning benchmark',
+        url: 'https://example.com/ai-signal',
+        snippet: 'Detailed engineering evaluation of multimodal API latency, reasoning throughput, and model pricing.',
+        publishedAt: new Date().toISOString(),
+      },
+      tier2Src
+    );
+    assert.ok(signalScore.avgScore >= 76, `High-signal Tier 2 item must pass >= 76 threshold, got ${signalScore.avgScore}`);
+    const officialScore = await dualScoreItem(
+      {
+        title: 'Platform maintenance changelog update',
+        url: 'https://openai.com/news/update',
+        snippet: 'Official update note published on the vendor release page.',
+        publishedAt: new Date().toISOString(),
+      },
+      tier1Src
+    );
+    assert.ok(officialScore.avgScore >= 60, `Tier 1 official item must pass >= 60 threshold, got ${officialScore.avgScore}`);
+
+    // H7: Cross-org push channel overwrite must be rejected with 403
+    const crossOrgOverwrite = await req<{ error: string }>(`/api/orgs/${brandOrg.id}/push-channels`, {
+      method: 'POST',
+      body: JSON.stringify({
+        id: hqPushList.data.channels[0].id,
+        name: 'Hijacked Channel',
+        platform: 'feishu',
+        webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/evil',
+      }),
+    });
+    assert.equal(crossOrgOverwrite.status, 403, 'Updating another org push channel by id must return 403');
+
+    // H6: Single-org manual push must NOT pollute global lastPushDate
+    const schedAfterSingle = await req<{ config: SchedulerConfig }>('/api/scheduler');
+    assert.equal(
+      schedAfterSingle.data.config.lastPushDate,
+      null,
+      'Single-org manual dry-run push must NOT set global lastPushDate'
+    );
+
+    console.log(
+      `[PASS] 9. Security & Review Regressions verified (B1 .env injection=400, B2 Tier2 noise=${noisyScore.avgScore}<76 filtered / signal=${signalScore.avgScore}>=76 passed, H6 lastPushDate clean, H7 cross-org push=403)`
     );
     console.log('\nALL E2E CHECKS PASSED SUCCESSFULLY!');
   } finally {

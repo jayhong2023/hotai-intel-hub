@@ -32,15 +32,22 @@ const PRESET_ID_ALIASES: Record<string, string> = {
   'enterprise-ctf-jewelry': 'enterprise_retail_jewelry_ctf_v1',
 };
 
+function replaceEntityUrl(url: string, fromEntity: string, toEntity: string): string {
+  if (!fromEntity || !toEntity || fromEntity === toEntity) return url;
+  const encodedFrom = encodeURIComponent(fromEntity);
+  const encodedTo = encodeURIComponent(toEntity);
+  return url.split(fromEntity).join(toEntity).split(encodedFrom).join(encodedTo);
+}
+
 function replaceEntityText(text: string, fromEntity: string, toEntity: string): string {
   if (!fromEntity || !toEntity || fromEntity === toEntity) return text;
   return text.split(fromEntity).join(toEntity);
 }
 
-function replaceEntityList(list: string[], fromEntity: string, toEntity: string): string[] {
+function replaceEntityList(list: string[], fromEntity: string, toEntity: string, ensureIncluded = true): string[] {
   if (!fromEntity || !toEntity || fromEntity === toEntity) return list;
   const replaced = list.map((item) => replaceEntityText(item, fromEntity, toEntity));
-  if (!replaced.includes(toEntity)) {
+  if (ensureIncluded && !replaced.includes(toEntity)) {
     replaced.unshift(toEntity);
   }
   return Array.from(new Set(replaced));
@@ -357,6 +364,17 @@ export function importPresetTemplate(
 ): { ok: true; preset: PresetTemplate } | { ok: false; errors: string[] } {
   const validated = validatePresetTemplate(raw);
   if (!validated.ok) return validated;
+
+  // Protect built-in presets and their aliases from being overwritten
+  const builtInIds = new Set(listBuiltInPresets().map((p) => p.id));
+  const aliasIds = new Set(Object.keys(PRESET_ID_ALIASES));
+  if (builtInIds.has(validated.preset.id) || aliasIds.has(validated.preset.id)) {
+    return {
+      ok: false,
+      errors: [`不允许覆盖内置模板 ID "${validated.preset.id}"，请使用新的自定义模板 id`],
+    };
+  }
+
   saveCustomPresetTemplate(validated.preset);
   return { ok: true, preset: { ...validated.preset, builtIn: false } };
 }
@@ -410,14 +428,14 @@ export async function applyPresetTemplate(input: {
   const toEntity = input.entityReplacement?.trim() || fromEntity;
   const shouldReplaceEntity = Boolean(fromEntity && toEntity && fromEntity !== toEntity);
 
-  // Include all required roles automatically + selected optional roles
+  // Always include all required roles automatically + selected optional roles
   const selectedSet = new Set(
     input.selectedRoleKeys && input.selectedRoleKeys.length > 0
       ? input.selectedRoleKeys
       : preset.roles.filter((r) => r.required || r.defaultSelected !== false).map((r) => r.key)
   );
   for (const r of preset.roles) {
-    if (r.required && (!input.selectedRoleKeys || input.selectedRoleKeys.length === 0)) {
+    if (r.required) {
       selectedSet.add(r.key);
     }
   }
@@ -517,11 +535,14 @@ export async function applyPresetTemplate(input: {
         ? replaceEntityText(role.lens.description, fromEntity, toEntity)
         : role.lens.description;
       const keywords = shouldReplaceEntity
-        ? replaceEntityList(role.lens.keywords, fromEntity, toEntity)
+        ? replaceEntityList(role.lens.keywords, fromEntity, toEntity, true)
         : role.lens.keywords;
       const entities = shouldReplaceEntity
-        ? replaceEntityList(role.lens.entities, fromEntity, toEntity)
+        ? replaceEntityList(role.lens.entities, fromEntity, toEntity, true)
         : role.lens.entities;
+      const redlineKeywords = shouldReplaceEntity
+        ? replaceEntityList(role.lens.redlineKeywords, fromEntity, toEntity, false)
+        : role.lens.redlineKeywords;
       const promptStandard = shouldReplaceEntity
         ? replaceEntityText(role.lens.promptStandard, fromEntity, toEntity)
         : role.lens.promptStandard;
@@ -542,7 +563,7 @@ export async function applyPresetTemplate(input: {
         lensDesc,
         JSON.stringify(keywords),
         JSON.stringify(entities),
-        JSON.stringify(role.lens.redlineKeywords),
+        JSON.stringify(redlineKeywords),
         role.lens.tier1Threshold,
         role.lens.tier2Threshold,
         role.lens.tier3Threshold,
@@ -556,6 +577,11 @@ export async function applyPresetTemplate(input: {
       for (const src of role.sources) {
         const srcId = `src-${crypto.randomUUID().slice(0, 8)}`;
         const srcName = shouldReplaceEntity ? replaceEntityText(src.name, fromEntity, toEntity) : src.name;
+        const srcUrl =
+          shouldReplaceEntity && src.connectorType === 'social_bridge'
+            ? replaceEntityUrl(src.url, fromEntity, toEntity)
+            : src.url;
+        const srcNotes = shouldReplaceEntity ? replaceEntityText(src.notes || '', fromEntity, toEntity) : src.notes || '';
         db.prepare(`
           INSERT INTO sources (
             id, tenant_id, org_id, name, url, connector_type, category, tier, enabled, last_fetched_at, last_status, item_count, notes
@@ -565,12 +591,12 @@ export async function applyPresetTemplate(input: {
           tenantId,
           orgId,
           srcName,
-          src.url,
+          srcUrl,
           src.connectorType,
           src.category,
           src.tier,
           src.enabled === false ? 0 : 1,
-          src.notes || ''
+          srcNotes
         );
         sourcesCreated++;
       }
@@ -683,7 +709,7 @@ export async function applyPresetTemplate(input: {
     setAppSetting('workspace_mode', { personalPureMode: false });
   }
 
-  // Reuse existing shared fact base (last 7d / existing global events) without re-crawling
+  // Reuse existing shared fact base (last 7d / existing global events) without re-crawling — scoped ONLY to newly created orgs
   const existingEvents = listEventsWithArticles(txResult.tenant.id);
   const cutoff7d = Date.now() - 7 * 24 * 3600 * 1000;
   const recentSharedEvents = existingEvents.filter((ev) => {
@@ -691,10 +717,11 @@ export async function applyPresetTemplate(input: {
     return Number.isNaN(t) || t >= cutoff7d;
   });
   const eventsToEvaluate = recentSharedEvents.length > 0 ? recentSharedEvents : existingEvents;
+  const newOrgIds = txResult.organizations.map((o) => o.id);
 
   let perspectivesGenerated = 0;
   for (const ev of eventsToEvaluate) {
-    perspectivesGenerated += await generatePerspectivesForEvent(ev);
+    perspectivesGenerated += await generatePerspectivesForEvent(ev, newOrgIds);
   }
 
   return {

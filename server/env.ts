@@ -31,7 +31,37 @@ export function loadDotEnv(): void {
   }
 }
 
+const ENV_KEY_PATTERN = /^[A-Z0-9_]+$/;
+// Reject CR, LF, NUL, and other ASCII control chars to prevent .env newline injection
+const ENV_VALUE_CONTROL_CHARS = /[\r\n\0\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+export class EnvValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EnvValidationError';
+  }
+}
+
+export function validateEnvEntry(key: string, val: unknown): string {
+  if (!ENV_KEY_PATTERN.test(key)) {
+    throw new EnvValidationError(`Invalid env key "${key}": must match /^[A-Z0-9_]+$/`);
+  }
+  if (typeof val !== 'string') {
+    throw new EnvValidationError(`Invalid env value for "${key}": must be a string`);
+  }
+  if (ENV_VALUE_CONTROL_CHARS.test(val)) {
+    throw new EnvValidationError(`Invalid env value for "${key}": control characters and newlines are not allowed`);
+  }
+  return val;
+}
+
 export function saveEnvVars(updates: Record<string, string>): void {
+  // Validate all entries BEFORE touching disk or process.env
+  const validatedEntries: Array<[string, string]> = [];
+  for (const [key, val] of Object.entries(updates)) {
+    validatedEntries.push([key, validateEnvEntry(key, val)]);
+  }
+
   let lines: string[] = [];
   if (fs.existsSync(ENV_FILE)) {
     lines = fs.readFileSync(ENV_FILE, 'utf8').split(/\r?\n/);
@@ -42,7 +72,7 @@ export function saveEnvVars(updates: Record<string, string>): void {
     }
   }
 
-  const remaining = new Map(Object.entries(updates));
+  const remaining = new Map(validatedEntries);
   const nextLines = lines.map((line) => {
     const parsed = parseEnvLine(line);
     if (!parsed) return line;
@@ -62,7 +92,7 @@ export function saveEnvVars(updates: Record<string, string>): void {
   fs.writeFileSync(ENV_FILE, nextLines.join('\n').replace(/\n*$/, '\n'), 'utf8');
 
   // Keep current process.env in sync
-  for (const [key, val] of Object.entries(updates)) {
+  for (const [key, val] of validatedEntries) {
     process.env[key] = val;
   }
 }

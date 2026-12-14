@@ -39,7 +39,7 @@ const waitQueue: Array<() => void> = [];
 const hostLastRequest = new Map<string, number>();
 
 async function acquireSlot(urlStr: string): Promise<void> {
-  if (activeRequests >= MAX_CONCURRENCY) {
+  while (activeRequests >= MAX_CONCURRENCY) {
     await new Promise<void>((resolve) => waitQueue.push(resolve));
   }
   activeRequests++;
@@ -597,7 +597,11 @@ export function parseHtmlPage(html: string, baseUrl: string, limit = 8): Crawled
   return items.slice(0, limit);
 }
 
-async function readResponseWithLimit(res: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<{ text: string; bytesRead: number }> {
+async function readResponseWithLimit(
+  res: Response,
+  maxBytes = MAX_RESPONSE_BYTES,
+  signal?: AbortSignal
+): Promise<{ text: string; bytesRead: number }> {
   const reader = res.body?.getReader();
   if (!reader) {
     const buf = Buffer.from(await res.arrayBuffer());
@@ -605,23 +609,42 @@ async function readResponseWithLimit(res: Response, maxBytes = MAX_RESPONSE_BYTE
     return { text: sliced.toString('utf8'), bytesRead: sliced.byteLength };
   }
 
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      await reader.cancel().catch(() => {});
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!value) continue;
-    if (total + value.byteLength > maxBytes) {
-      const remaining = maxBytes - total;
-      if (remaining > 0) {
-        chunks.push(value.subarray(0, remaining));
-        total += remaining;
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        throw new DOMException('The operation was aborted.', 'AbortError');
       }
-      await reader.cancel().catch(() => {});
-      break;
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+        }
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
     }
-    chunks.push(value);
-    total += value.byteLength;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
 
   let buf = Buffer.concat(chunks, total);
@@ -636,12 +659,17 @@ async function readResponseWithLimit(res: Response, maxBytes = MAX_RESPONSE_BYTE
   return { text: buf.toString('utf8'), bytesRead: buf.byteLength };
 }
 
-async function fetchWithTimeout(url: string, accept: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
+async function fetchAndReadWithTimeout(
+  url: string,
+  accept: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxBytes = MAX_RESPONSE_BYTES
+): Promise<{ ok: boolean; status: number; statusText: string; contentType: string; text: string; bytesRead: number }> {
   await acquireSlot(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
+    const res = await fetch(url, {
       redirect: 'follow',
       headers: {
         'User-Agent': USER_AGENT,
@@ -651,6 +679,15 @@ async function fetchWithTimeout(url: string, accept: string, timeoutMs = DEFAULT
       },
       signal: controller.signal,
     });
+    const { text, bytesRead } = await readResponseWithLimit(res, maxBytes, controller.signal);
+    return {
+      ok: res.ok,
+      status: res.status,
+      statusText: res.statusText || '',
+      contentType: (res.headers.get('content-type') || '').toLowerCase(),
+      text,
+      bytesRead,
+    };
   } finally {
     clearTimeout(timer);
     releaseSlot();
@@ -700,8 +737,8 @@ export async function crawlSource(source: Source): Promise<CrawlResult> {
           ? 'application/json, application/xml, text/xml;q=0.8, */*;q=0.5'
           : 'text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8';
 
-    const res = await fetchWithTimeout(source.url, accept);
-    const { text, bytesRead } = await readResponseWithLimit(res, MAX_RESPONSE_BYTES);
+    const res = await fetchAndReadWithTimeout(source.url, accept, DEFAULT_TIMEOUT_MS, MAX_RESPONSE_BYTES);
+    const { text, bytesRead } = res;
     const durationMs = Date.now() - started;
 
     if (!res.ok) {
@@ -709,14 +746,14 @@ export async function crawlSource(source: Source): Promise<CrawlResult> {
         items: [],
         status: `error_http_${res.status}`,
         mode: 'live',
-        error: `HTTP ${res.status} ${res.statusText || ''}`.trim(),
+        error: `HTTP ${res.status} ${res.statusText}`.trim(),
         durationMs,
         bytesRead,
       };
     }
 
     const trimmed = text.replace(/^\uFEFF/, '').trim();
-    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const ct = res.contentType;
 
     if (!trimmed) {
       return {

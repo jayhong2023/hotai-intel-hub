@@ -21,6 +21,7 @@ import {
   getPushChannelInternal,
   listSchedulerLogs,
   setAppSetting,
+  withTransaction,
 } from './db.ts';
 import {
   seedIfEmpty,
@@ -28,7 +29,12 @@ import {
   switchToPersonalPureMode,
   seedDemoEnterprise,
 } from './seed.ts';
-import { getLlmStatus, updateLlmConfig, testLlmConnection } from './engine/llm.ts';
+import {
+  getLlmStatus,
+  updateLlmConfig,
+  testLlmConnection,
+  LlmConfigValidationError,
+} from './engine/llm.ts';
 import {
   getEnrichedEventsForOrg,
   runIngestionForSources,
@@ -123,52 +129,53 @@ app.post('/api/tenants', (req, res) => {
   };
   if (!name?.trim()) return res.status(400).json({ error: 'name is required' });
 
-  const db = getDb();
   const tenantId = `tenant-${crypto.randomUUID().slice(0, 8)}`;
   const orgId = `org-${crypto.randomUUID().slice(0, 8)}`;
   const lensId = `lens-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
 
-  db.prepare('INSERT INTO tenants (id, name, type, description, deploy_mode, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-    tenantId,
-    name.trim(),
-    type,
-    description || `${name.trim()} 的专属多租户情报空间`,
-    deployMode,
-    now
-  );
+  withTransaction((db) => {
+    db.prepare('INSERT INTO tenants (id, name, type, description, deploy_mode, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      tenantId,
+      name.trim(),
+      type,
+      description || `${name.trim()} 的专属多租户情报空间`,
+      deployMode,
+      now
+    );
 
-  const rootOrgName = type === 'conglomerate' ? `${name.trim()} · 集团总部` : `${name.trim()} · 主空间`;
-  db.prepare(
-    'INSERT INTO organizations (id, tenant_id, parent_id, name, code, role_type, description, inherit_parent_policies) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(
-    orgId,
-    tenantId,
-    null,
-    rootOrgName,
-    tenantId.toUpperCase().slice(0, 12),
-    type === 'personal' ? 'personal' : 'hq',
-    `${name.trim()} 顶层情报工作台`,
-    0
-  );
+    const rootOrgName = type === 'conglomerate' ? `${name.trim()} · 集团总部` : `${name.trim()} · 主空间`;
+    db.prepare(
+      'INSERT INTO organizations (id, tenant_id, parent_id, name, code, role_type, description, inherit_parent_policies) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(
+      orgId,
+      tenantId,
+      null,
+      rootOrgName,
+      tenantId.toUpperCase().slice(0, 12),
+      type === 'personal' ? 'personal' : 'hq',
+      `${name.trim()} 顶层情报工作台`,
+      0
+    );
 
-  db.prepare(`
-    INSERT INTO lenses (
-      id, org_id, name, description, keywords_json, entities_json, redline_keywords_json,
-      tier1_threshold, tier2_threshold, tier3_threshold, prompt_standard, perspective_prompt,
-      alpha_global_heat, beta_relevance
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 72, 78, ?, ?, 0.4, 0.6)
-  `).run(
-    lensId,
-    orgId,
-    `${name.trim()} 默认情报滤镜`,
-    '可随时编辑关注关键词、竞品实体与红线告警词',
-    JSON.stringify(['AI', '行业趋势', '政策', '消费', '新品']),
-    JSON.stringify([name.trim()]),
-    JSON.stringify(['投诉', '风险', '监管处罚']),
-    '筛选高信噪比一手行业资讯，过滤营销水文。',
-    `站在 ${name.trim()} 负责人视角提炼核心影响与行动建议。`
-  );
+    db.prepare(`
+      INSERT INTO lenses (
+        id, org_id, name, description, keywords_json, entities_json, redline_keywords_json,
+        tier1_threshold, tier2_threshold, tier3_threshold, prompt_standard, perspective_prompt,
+        alpha_global_heat, beta_relevance
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 76, 80, ?, ?, 0.4, 0.6)
+    `).run(
+      lensId,
+      orgId,
+      `${name.trim()} 默认情报滤镜`,
+      '可随时编辑关注关键词、竞品实体与红线告警词',
+      JSON.stringify(['AI', '行业趋势', '政策', '消费', '新品']),
+      JSON.stringify([name.trim()]),
+      JSON.stringify(['投诉', '风险', '监管处罚']),
+      '筛选高信噪比一手行业资讯，过滤营销水文。',
+      `站在 ${name.trim()} 负责人视角提炼核心影响与行动建议。`
+    );
+  });
 
   if (type !== 'personal') {
     setAppSetting('workspace_mode', { personalPureMode: false, updatedAt: now });
@@ -188,32 +195,33 @@ app.post('/api/organizations', (req, res) => {
   };
   if (!tenantId || !name?.trim()) return res.status(400).json({ error: 'tenantId and name are required' });
 
-  const db = getDb();
   const orgId = `org-${crypto.randomUUID().slice(0, 8)}`;
   const lensId = `lens-${crypto.randomUUID().slice(0, 8)}`;
   const code = `ORG-${crypto.randomUUID().slice(0, 5).toUpperCase()}`;
 
-  db.prepare(
-    'INSERT INTO organizations (id, tenant_id, parent_id, name, code, role_type, description, inherit_parent_policies) VALUES (?, ?, ?, ?, ?, ?, ?, 1)'
-  ).run(orgId, tenantId, parentId, name.trim(), code, roleType, description || `${name.trim()} 独立情报工作区`);
+  withTransaction((db) => {
+    db.prepare(
+      'INSERT INTO organizations (id, tenant_id, parent_id, name, code, role_type, description, inherit_parent_policies) VALUES (?, ?, ?, ?, ?, ?, ?, 1)'
+    ).run(orgId, tenantId, parentId, name.trim(), code, roleType, description || `${name.trim()} 独立情报工作区`);
 
-  db.prepare(`
-    INSERT INTO lenses (
-      id, org_id, name, description, keywords_json, entities_json, redline_keywords_json,
-      tier1_threshold, tier2_threshold, tier3_threshold, prompt_standard, perspective_prompt,
-      alpha_global_heat, beta_relevance
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 72, 78, ?, ?, 0.35, 0.65)
-  `).run(
-    lensId,
-    orgId,
-    `${name.trim()} 专属滤镜`,
-    '继承上级集团红线策略，并叠加本组织专属关注领域',
-    JSON.stringify(keywords.length > 0 ? keywords : ['行业趋势', '竞品', '政策', 'AI']),
-    JSON.stringify([name.trim()]),
-    JSON.stringify(['投诉', '违规']),
-    '聚焦与本部门业务高度相关的前沿趋势与竞品动态。',
-    `站在【${name.trim()}】视角给出业务影响研判和可执行动作。`
-  );
+    db.prepare(`
+      INSERT INTO lenses (
+        id, org_id, name, description, keywords_json, entities_json, redline_keywords_json,
+        tier1_threshold, tier2_threshold, tier3_threshold, prompt_standard, perspective_prompt,
+        alpha_global_heat, beta_relevance
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 60, 76, 80, ?, ?, 0.35, 0.65)
+    `).run(
+      lensId,
+      orgId,
+      `${name.trim()} 专属滤镜`,
+      '继承上级集团红线策略，并叠加本组织专属关注领域',
+      JSON.stringify(keywords.length > 0 ? keywords : ['行业趋势', '竞品', '政策', 'AI']),
+      JSON.stringify([name.trim()]),
+      JSON.stringify(['投诉', '违规']),
+      '聚焦与本部门业务高度相关的前沿趋势与竞品动态。',
+      `站在【${name.trim()}】视角给出业务影响研判和可执行动作。`
+    );
+  });
 
   res.json({ orgId, lensId });
 });
@@ -338,7 +346,7 @@ app.put('/api/orgs/:orgId/lens', async (req, res) => {
   if (org) {
     const events = listEventsWithArticles(org.tenantId);
     for (const ev of events) {
-      await generatePerspectivesForEvent(ev);
+      await generatePerspectivesForEvent(ev, [org.id]);
     }
   }
   res.json({ ok: true, lens: updated });
@@ -415,7 +423,7 @@ app.post('/api/orgs/:orgId/ingest', async (req, res) => {
   if (sourceId) {
     sources = sources.filter((s) => s.id === sourceId);
   }
-  const summary = await runIngestionForSources(sources);
+  const summary = await runIngestionForSources(sources, { orgId: org.id });
   res.json(summary);
 });
 
@@ -486,6 +494,9 @@ app.post('/api/orgs/:orgId/push-channels', (req, res) => {
   const db = getDb();
   const id = body.id || `push-${crypto.randomUUID().slice(0, 8)}`;
   const existing = getPushChannelInternal(id);
+  if (existing && existing.orgId !== org.id) {
+    return res.status(403).json({ error: 'push channel belongs to another organization' });
+  }
 
   let nextSecret = existing?.secret || '';
   if (body.clearSecret) {
@@ -562,8 +573,15 @@ app.get('/api/settings/llm', (_req, res) => {
 });
 
 app.put('/api/settings/llm', (req, res) => {
-  const status = updateLlmConfig(req.body || {});
-  res.json(status);
+  try {
+    const status = updateLlmConfig(req.body);
+    res.json(status);
+  } catch (err) {
+    if (err instanceof LlmConfigValidationError) {
+      return res.status(400).json({ error: err.message });
+    }
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'failed to update LLM config' });
+  }
 });
 
 app.post('/api/settings/llm/test', async (_req, res) => {

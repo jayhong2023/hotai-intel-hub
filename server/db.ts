@@ -41,6 +41,7 @@ export function getDb(): DatabaseSync {
   const db = new DatabaseSync(targetPath);
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000;');
   initSchema(db);
   dbInstance = db;
   currentDbPath = targetPath;
@@ -275,7 +276,10 @@ function initSchema(db: DatabaseSync) {
   if (!sched) {
     const now = new Date().toISOString();
     const defaultEnabled = process.env.SCHEDULER_ENABLED === 'false' ? 0 : 1;
-    const defaultInterval = Math.max(5, Math.min(1440, Number(process.env.SCHEDULER_CRAWL_INTERVAL_MINUTES || 60)));
+    const parsedInterval = Number(process.env.SCHEDULER_CRAWL_INTERVAL_MINUTES);
+    const defaultInterval = Number.isFinite(parsedInterval)
+      ? Math.max(5, Math.min(1440, Math.round(parsedInterval)))
+      : 60;
     const defaultPushTime = /^\d{2}:\d{2}$/.test(process.env.SCHEDULER_DAILY_PUSH_TIME || '')
       ? String(process.env.SCHEDULER_DAILY_PUSH_TIME)
       : '08:30';

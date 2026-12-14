@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS lenses (
   tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
   org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
   keywords TEXT[] NOT NULL DEFAULT '{}',
   entities TEXT[] NOT NULL DEFAULT '{}',
   redline_keywords TEXT[] NOT NULL DEFAULT '{}',
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS sources (
   enabled BOOLEAN NOT NULL DEFAULT TRUE,
   last_fetched_at TIMESTAMPTZ,
   last_status TEXT NOT NULL DEFAULT 'ready',
+  item_count INT NOT NULL DEFAULT 0,
   notes TEXT NOT NULL DEFAULT ''
 );
 
@@ -71,6 +73,25 @@ CREATE TABLE IF NOT EXISTS events (
   first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   last_updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS event_articles (
+  id TEXT PRIMARY KEY,
+  tenant_scope TEXT NOT NULL DEFAULT '__global__',
+  event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  source_id TEXT NOT NULL,
+  source_name TEXT NOT NULL,
+  source_tier SMALLINT NOT NULL CHECK (source_tier IN (1, 2, 3)),
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  snippet TEXT NOT NULL DEFAULT '',
+  published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  score_a REAL NOT NULL,
+  score_b REAL NOT NULL,
+  avg_score REAL NOT NULL,
+  passed BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE INDEX IF NOT EXISTS idx_pg_event_articles_event ON event_articles(event_id);
 
 CREATE TABLE IF NOT EXISTS org_perspectives (
   id TEXT PRIMARY KEY,
@@ -172,6 +193,7 @@ ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sources ENABLE ROW LEVEL SECURITY;
 ALTER TABLE events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE event_articles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE org_perspectives ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_logs ENABLE ROW LEVEL SECURITY;
@@ -186,6 +208,9 @@ CREATE POLICY tenant_or_global_sources ON sources
   USING (tenant_id = '__global__' OR tenant_id = current_setting('app.current_tenant_id', true));
 
 CREATE POLICY tenant_or_global_events ON events
+  USING (tenant_scope = '__global__' OR tenant_scope = current_setting('app.current_tenant_id', true));
+
+CREATE POLICY tenant_or_global_event_articles ON event_articles
   USING (tenant_scope = '__global__' OR tenant_scope = current_setting('app.current_tenant_id', true));
 
 CREATE POLICY tenant_isolation_perspectives ON org_perspectives

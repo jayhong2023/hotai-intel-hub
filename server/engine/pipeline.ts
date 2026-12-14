@@ -67,8 +67,38 @@ export function computeEventHeat(articles: Array<{ sourceId: string; sourceTier:
   return { globalHeat: normalized, participantCount };
 }
 
+// Default AIHOT tiered thresholds: Tier 1 = 60, Tier 2 = 76, Tier 3 = 80
+export const DEFAULT_TIER_THRESHOLDS: Record<1 | 2 | 3, number> = {
+  1: 60,
+  2: 76,
+  3: 80,
+};
+
+export function resolveSourceThreshold(source: Source, contextOrgId?: string): number {
+  let lens: Lens | null = null;
+  if (contextOrgId) {
+    lens = getLensByOrg(contextOrgId);
+  }
+  if (!lens && source.orgId) {
+    lens = getLensByOrg(source.orgId);
+  }
+  if (!lens && source.tenantId !== '__global__') {
+    const tenantOrgs = listOrganizations(source.tenantId);
+    const rootOrg = tenantOrgs.find((o) => !o.parentId) || tenantOrgs[0];
+    if (rootOrg) lens = getLensByOrg(rootOrg.id);
+  }
+  if (lens) {
+    return source.tier === 1
+      ? lens.tier1Threshold
+      : source.tier === 2
+        ? lens.tier2Threshold
+        : lens.tier3Threshold;
+  }
+  return DEFAULT_TIER_THRESHOLDS[source.tier] ?? 76;
+}
+
 // Dual independent scoring (LLM when configured, deterministic heuristic fallback otherwise)
-async function dualScoreItem(
+export async function dualScoreItem(
   item: CrawledItem,
   source: Source
 ): Promise<{ scoreA: number; scoreB: number; avgScore: number; entities: string[]; summary: string; sentiment: 'positive' | 'neutral' | 'negative' }> {
@@ -157,9 +187,14 @@ export function getEffectiveLensPolicy(orgId: string): {
   return { lens, inheritedRedlines, parentOrgName };
 }
 
-export async function generatePerspectivesForEvent(event: EventItem): Promise<number> {
+export async function generatePerspectivesForEvent(
+  event: EventItem,
+  targetOrgIds?: string[]
+): Promise<number> {
   const db = getDb();
-  const orgs = listOrganizations();
+  const allOrgs = listOrganizations();
+  const targetSet = targetOrgIds ? new Set(targetOrgIds) : null;
+  const orgs = targetSet ? allOrgs.filter((o) => targetSet.has(o.id)) : allOrgs;
   const lenses = listAllLenses();
   let createdCount = 0;
 
@@ -300,7 +335,10 @@ export function getEnrichedEventsForOrg(orgId: string): EnrichedEvent[] {
   });
 }
 
-export async function runIngestionForSources(sources: Source[]): Promise<{
+export async function runIngestionForSources(
+  sources: Source[],
+  options?: { orgId?: string }
+): Promise<{
   sourcesProcessed: number;
   itemsFetched: number;
   articlesAccepted: number;
@@ -344,8 +382,8 @@ export async function runIngestionForSources(sources: Source[]): Promise<{
     itemsFetched += items.length;
     let accepted = 0;
 
-    // Tiered threshold rule (AIHOT core mechanism)
-    const threshold = src.tier === 1 ? 60 : src.tier === 2 ? 70 : 76;
+    // Tiered threshold rule (default 60 / 76 / 80, preferring associated organization's Lens thresholds)
+    const threshold = resolveSourceThreshold(src, options?.orgId);
 
     const existingEvents = listEventsWithArticles(src.tenantId === '__global__' ? undefined : src.tenantId);
 

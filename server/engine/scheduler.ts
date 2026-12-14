@@ -181,7 +181,7 @@ export async function triggerCrawlNow(options?: {
       }
     }
 
-    const ingestion = await runIngestionForSources(sources);
+    const ingestion = await runIngestionForSources(sources, { orgId: options?.orgId });
     const finishedAt = new Date().toISOString();
     const status: SchedulerLog['status'] =
       ingestion.sourcesProcessed === 0
@@ -355,13 +355,14 @@ export async function triggerDailyPushNow(options?: {
         ? '未找到已启用的日报推送通道'
         : `推送 (${normalizedMode}) ${results.length} 个通道：成功 ${okCount} 个${failCount > 0 ? `，失败/跳过 ${failCount} 个` : ''}`;
 
-    // Record lastPushDate on cron trigger (and on live manual push) so same Beijing calendar day will not duplicate
+    // Record global lastPushDate ONLY on cron trigger or full-broadcast live manual push (never on single org/channel test!)
+    const isFullBroadcast = !options?.orgId && !options?.channelId;
     const configUpdate: Partial<SchedulerConfig> = {
       lastPushAt: finishedAt,
       lastPushStatus: `${normalizedMode}:${status}`,
       lastError: errors.join(' ; '),
     };
-    if (triggerSource === 'cron' || (normalizedMode === 'live' && okCount > 0)) {
+    if (triggerSource === 'cron' || (normalizedMode === 'live' && isFullBroadcast && okCount > 0)) {
       configUpdate.lastPushDate = zoned.dateStr;
     }
     saveSchedulerConfig(configUpdate);
