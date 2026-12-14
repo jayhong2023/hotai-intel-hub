@@ -11,9 +11,12 @@ import {
 import type { Source, Lens, EventItem, EnrichedEvent, OrgRoleType } from '../types.ts';
 import { crawlSource, type CrawledItem } from './crawler.ts';
 import { callLlmJson } from './llm.ts';
+import { canonicalizeUrl, computeTitleHash, extractCanonicalId } from './dedupe.ts';
 
 const WINDOW_HOURS = 48;
 const HALF_LIFE_HOURS = 24;
+// Three-key dedupe: title_hash matches only collapse within this symmetric window (cross-source reposts).
+const TITLE_DEDUPE_WINDOW_MS = 7 * 24 * 3600 * 1000;
 
 // Extract meaningful tokens for Chinese + English lightweight similarity clustering
 function tokenize(text: string): Set<string> {
@@ -388,8 +391,26 @@ export async function runIngestionForSources(
     const existingEvents = listEventsWithArticles(src.tenantId === '__global__' ? undefined : src.tenantId);
 
     for (const item of items) {
-      // L0 URL dedup
-      const dup = db.prepare('SELECT id FROM event_articles WHERE url = ? AND title = ?').get(item.url, item.title);
+      // L0 three-key dedupe:
+      //   1) url_canon            — same URL after canonicalization (tracking params / www / trailing slash / arXiv vN)
+      //   2) canonical_id         — strong ids: arxiv:<id>, doi:<doi>, gh:<owner>/<repo>@<tag>, aihot:<id>, or-model:<id>
+      //   3) title_hash (±7 days) — same normalized title from another source inside a symmetric 7d window
+      const urlCanon = item.urlCanon || canonicalizeUrl(item.url);
+      const titleHash = item.titleHash || computeTitleHash(item.title);
+      const canonicalId = item.canonicalId || extractCanonicalId({ url: item.url, guid: item.guid }) || `url:${urlCanon}`;
+      const itemPublishedMs = Date.parse(item.publishedAt);
+      const publishedMs = Number.isNaN(itemPublishedMs) ? Date.now() : itemPublishedMs;
+      const titleWindowStart = new Date(publishedMs - TITLE_DEDUPE_WINDOW_MS).toISOString();
+      const titleWindowEnd = new Date(publishedMs + TITLE_DEDUPE_WINDOW_MS).toISOString();
+      const dup = db
+        .prepare(
+          `SELECT id FROM event_articles
+           WHERE url_canon = ?
+              OR canonical_id = ?
+              OR (title_hash = ? AND published_at >= ? AND published_at <= ?)
+           LIMIT 1`
+        )
+        .get(urlCanon, canonicalId, titleHash, titleWindowStart, titleWindowEnd);
       if (dup) continue;
 
       const scored = await dualScoreItem(item, src);
@@ -399,20 +420,40 @@ export async function runIngestionForSources(
       accepted++;
       articlesAccepted++;
 
-      // Clustering: check similarity against existing events in 48h window
-      const itemTokens = tokenize(`${item.title} ${scored.entities.join(' ')}`);
+      // Clustering: strong canonical id short-circuits before the 48h Jaccard similarity check
       let matchedEvent: EventItem | null = null;
       let bestSim = 0;
 
-      for (const ev of existingEvents) {
-        if (ev.tenantScope !== src.tenantId && !(src.tenantId === '__global__' && ev.tenantScope === '__global__')) {
-          continue;
+      if (!canonicalId.startsWith('url:')) {
+        const strongRow = db
+          .prepare(
+            `SELECT ea.event_id as eventId
+             FROM event_articles ea
+             JOIN events e ON e.id = ea.event_id
+             WHERE ea.canonical_id = ? AND e.tenant_scope = ?
+             ORDER BY ea.published_at DESC
+             LIMIT 1`
+          )
+          .get(canonicalId, src.tenantId) as { eventId: string } | undefined;
+        if (strongRow) {
+          const strongEvent = existingEvents.find((ev) => ev.id === strongRow.eventId);
+          if (strongEvent) matchedEvent = strongEvent;
         }
-        const evTokens = tokenize(`${ev.title} ${ev.entities.join(' ')}`);
-        const sim = jaccardSimilarity(itemTokens, evTokens);
-        if (sim > 0.28 && sim > bestSim) {
-          bestSim = sim;
-          matchedEvent = ev;
+      }
+
+      if (!matchedEvent) {
+        const itemTokens = tokenize(`${item.title} ${scored.entities.join(' ')}`);
+
+        for (const ev of existingEvents) {
+          if (ev.tenantScope !== src.tenantId && !(src.tenantId === '__global__' && ev.tenantScope === '__global__')) {
+            continue;
+          }
+          const evTokens = tokenize(`${ev.title} ${ev.entities.join(' ')}`);
+          const sim = jaccardSimilarity(itemTokens, evTokens);
+          if (sim > 0.28 && sim > bestSim) {
+            bestSim = sim;
+            matchedEvent = ev;
+          }
         }
       }
 
@@ -422,8 +463,9 @@ export async function runIngestionForSources(
       if (matchedEvent) {
         db.prepare(`
           INSERT INTO event_articles (
-            id, event_id, source_id, source_name, source_tier, title, url, snippet, published_at, score_a, score_b, avg_score, passed
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            id, event_id, source_id, source_name, source_tier, title, url, url_canon, title_hash, canonical_id,
+            snippet, published_at, score_a, score_b, avg_score, passed
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
         `).run(
           articleId,
           matchedEvent.id,
@@ -432,6 +474,9 @@ export async function runIngestionForSources(
           src.tier,
           item.title,
           item.url,
+          urlCanon,
+          titleHash,
+          canonicalId,
           item.snippet,
           item.publishedAt,
           scored.scoreA,
@@ -482,8 +527,9 @@ export async function runIngestionForSources(
 
         db.prepare(`
           INSERT INTO event_articles (
-            id, event_id, source_id, source_name, source_tier, title, url, snippet, published_at, score_a, score_b, avg_score, passed
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            id, event_id, source_id, source_name, source_tier, title, url, url_canon, title_hash, canonical_id,
+            snippet, published_at, score_a, score_b, avg_score, passed
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
         `).run(
           articleId,
           eventId,
@@ -492,6 +538,9 @@ export async function runIngestionForSources(
           src.tier,
           item.title,
           item.url,
+          urlCanon,
+          titleHash,
+          canonicalId,
           item.snippet,
           item.publishedAt,
           scored.scoreA,

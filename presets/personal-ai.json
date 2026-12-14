@@ -1,9 +1,9 @@
 {
   "id": "personal_ai_radar_v1",
-  "name": "个人 AI 热点情报站 (20 实测信源包)",
-  "version": "1.0.0",
+  "name": "个人 AI 热点情报站 (36 信源包 v1.1)",
+  "version": "1.1.0",
   "industry": "AI 科技与个人投研",
-  "description": "开箱即用的纯净个人 AI 情报站：内置 20 个实测 200 OK 的一手官方 + 聚合社区 + 中文 AI 信源（Tier 1 门槛 60 分 / Tier 2 门槛 76 分），支持每日飞书 5 段式早报推送。",
+  "description": "开箱即用的纯净个人 AI 情报站：原 20 个实测信源 + 16 个补盲新源（arXiv 四类 RSS、smol.ai、Palantir、Product Hunt、掘金、GitHub Releases×7、OpenRouter Models API），共 36 源（Tier 1 门槛 60 分 / Tier 2 门槛 76 分），支持每日飞书 5 段式早报推送。信源包为唯一事实源：server/seed.ts 直接读取本文件的 sharedSources。",
   "tenant": {
     "defaultName": "我的个人 AI 情报站",
     "defaultSlug": "personal-ai-radar",
@@ -21,7 +21,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：OpenAI 模型发布与 API 定价变更公告（大体积 RSS ~887KB）"
+      "notes": "Tier 1 官方一手：OpenAI 模型发布与 API 定价变更公告（大体积 RSS ~887KB）",
+      "id": "src-openai-news",
+      "topic": "T6",
+      "language": "en",
+      "tags": [
+        "官方一手",
+        "OpenAI"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Claude Platform Release Notes",
@@ -31,7 +39,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：Claude 平台与 API 能力迭代日志"
+      "notes": "Tier 1 官方一手：Claude 平台与 API 能力迭代日志",
+      "id": "src-claude-release-notes",
+      "topic": "T6",
+      "language": "en",
+      "tags": [
+        "官方一手",
+        "Claude"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Anthropic Newsroom",
@@ -41,7 +57,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：Anthropic 官方新闻室（通用网页抓取）"
+      "notes": "Tier 1 官方一手：Anthropic 官方新闻室（通用网页抓取）",
+      "id": "src-anthropic-newsroom",
+      "topic": "T6",
+      "language": "en",
+      "tags": [
+        "官方一手",
+        "Anthropic"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Google DeepMind Blog",
@@ -51,7 +75,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：Google DeepMind 前沿模型与研究博客"
+      "notes": "Tier 1 官方一手：Google DeepMind 前沿模型与研究博客",
+      "id": "src-deepmind-blog",
+      "topic": "T6",
+      "language": "en",
+      "tags": [
+        "官方一手",
+        "DeepMind"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Google AI Official Blog",
@@ -61,7 +93,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：Google AI 产品与技术官方博客"
+      "notes": "Tier 1 官方一手：Google AI 产品与技术官方博客",
+      "id": "src-google-ai-blog",
+      "topic": "T6",
+      "language": "en",
+      "tags": [
+        "官方一手",
+        "Google"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Gemini API Release Notes",
@@ -71,7 +111,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：Google AI Studio / Gemini API 变更日志（网页提取）"
+      "notes": "Tier 1 官方一手：Google AI Studio / Gemini API 变更日志（网页提取）",
+      "id": "src-gemini-changelog",
+      "topic": "T6",
+      "language": "en",
+      "tags": [
+        "官方一手",
+        "Gemini"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Qwen Official Research Blog",
@@ -81,7 +129,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：通义千问 Qwen 官方研究与开源模型博客"
+      "notes": "Tier 1 官方一手：通义千问 Qwen 官方研究与开源模型博客",
+      "id": "src-qwen-research",
+      "topic": "T6",
+      "language": "zh",
+      "tags": [
+        "官方一手",
+        "Qwen"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "DeepSeek API Change Log",
@@ -91,7 +147,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：DeepSeek API 更新日志（网页提取）"
+      "notes": "Tier 1 官方一手：DeepSeek API 更新日志（网页提取）",
+      "id": "src-deepseek-updates",
+      "topic": "T6",
+      "language": "zh",
+      "tags": [
+        "官方一手",
+        "DeepSeek"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Mistral AI Official News",
@@ -101,7 +165,15 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：Mistral AI 官方新闻（text/plain 宽松 RSS 解析）"
+      "notes": "Tier 1 官方一手：Mistral AI 官方新闻（text/plain 宽松 RSS 解析）",
+      "id": "src-mistral-news",
+      "topic": "T6",
+      "language": "en",
+      "tags": [
+        "官方一手",
+        "Mistral"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Black Forest Labs Blog",
@@ -111,7 +183,16 @@
       "tier": 1,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 1 官方一手：BFL 官方博客，追踪 FLUX 图像/视频生成（网页抓取）"
+      "notes": "Tier 1 官方一手：BFL 官方博客，追踪 FLUX 图像/视频生成（网页抓取）",
+      "id": "src-bfl-blog",
+      "topic": "T4",
+      "language": "en",
+      "tags": [
+        "官方一手",
+        "FLUX",
+        "珠宝视觉"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "AIHOT Public Items API",
@@ -121,7 +202,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 聚合源：AIHOT 公开精选 JSON API（gzip/br 压缩头）"
+      "notes": "Tier 2 聚合源：AIHOT 公开精选 JSON API（gzip/br 压缩头）",
+      "id": "src-aihot-items-api",
+      "topic": "T7",
+      "language": "multi",
+      "tags": [
+        "聚合",
+        "AIHOT"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "AIHOT Daily Digest RSS",
@@ -131,7 +220,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 聚合源：AIHOT 每日 08:00 精编日报 RSS"
+      "notes": "Tier 2 聚合源：AIHOT 每日 08:00 精编日报 RSS",
+      "id": "src-aihot-daily-rss",
+      "topic": "T7",
+      "language": "multi",
+      "tags": [
+        "聚合",
+        "AIHOT"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Hugging Face Blog",
@@ -141,7 +238,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 社区源：开源模型权重与工程实践博客"
+      "notes": "Tier 2 社区源：开源模型权重与工程实践博客",
+      "id": "src-hf-blog",
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "社区",
+        "Hugging Face"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Hugging Face Daily Papers API",
@@ -151,7 +256,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 社区源：Hugging Face 每日精选论文 JSON API"
+      "notes": "Tier 2 社区源：Hugging Face 每日精选论文 JSON API",
+      "id": "src-hf-daily-papers",
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "论文",
+        "Hugging Face"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Hacker News High-Signal API",
@@ -161,7 +274,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 社区源：HN Algolia 高赞（points>50）技术讨论 JSON API"
+      "notes": "Tier 2 社区源：HN Algolia 高赞（points>50）技术讨论 JSON API",
+      "id": "src-hn-algolia-api",
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "社区",
+        "Hacker News"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "GitHub Trending Daily RSS",
@@ -171,7 +292,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 社区源：每日 GitHub Trending 开源项目 RSS"
+      "notes": "Tier 2 社区源：每日 GitHub Trending 开源项目 RSS",
+      "id": "src-github-trending",
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "开源",
+        "GitHub Trending"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "Simon Willison's Weblog",
@@ -181,7 +310,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 社区源：一线 AI 工程师深度实测与工具拆解 Atom 源"
+      "notes": "Tier 2 社区源：一线 AI 工程师深度实测与工具拆解 Atom 源",
+      "id": "src-simon-willison",
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "工程洞察",
+        "Simon Willison"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "OpenRouter Blog",
@@ -191,7 +328,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 社区源：模型路由、Agent Harness 与 Token 优化 RSS"
+      "notes": "Tier 2 社区源：模型路由、Agent Harness 与 Token 优化 RSS",
+      "id": "src-openrouter-blog",
+      "topic": "T1",
+      "language": "en",
+      "tags": [
+        "Token治理",
+        "OpenRouter"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "量子位 QbitAI",
@@ -201,7 +346,15 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 中文媒体：国内 AI 产业与模型动态 RSS"
+      "notes": "Tier 2 中文媒体：国内 AI 产业与模型动态 RSS",
+      "id": "src-qbitai",
+      "topic": "T6",
+      "language": "zh",
+      "tags": [
+        "中文媒体",
+        "量子位"
+      ],
+      "reviewRequired": false
     },
     {
       "name": "InfoQ 中文",
@@ -211,7 +364,322 @@
       "tier": 2,
       "scope": "global",
       "enabled": true,
-      "notes": "Tier 2 中文媒体：企业级架构、大模型工程落地与研发实践 RSS"
+      "notes": "Tier 2 中文媒体：企业级架构、大模型工程落地与研发实践 RSS",
+      "id": "src-infoq-cn",
+      "topic": "T4",
+      "language": "zh",
+      "tags": [
+        "中文媒体",
+        "InfoQ"
+      ],
+      "reviewRequired": false
+    },
+    {
+      "id": "src-arxiv-cs-lg",
+      "name": "arXiv cs.LG RSS",
+      "url": "https://rss.arxiv.org/rss/cs.LG",
+      "connectorType": "rss",
+      "category": "T1·Token治理/成本",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T1",
+      "language": "en",
+      "tags": [
+        "arXiv",
+        "cs.LG",
+        "论文",
+        "Token治理"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/rss+xml（2026-12-15）：机器学习论文一手，Token 治理/路由/缓存/压缩论文来源"
+    },
+    {
+      "id": "src-arxiv-cs-cl",
+      "name": "arXiv cs.CL RSS",
+      "url": "https://rss.arxiv.org/rss/cs.CL",
+      "connectorType": "rss",
+      "category": "T1·Token治理/成本",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T1",
+      "language": "en",
+      "tags": [
+        "arXiv",
+        "cs.CL",
+        "论文",
+        "LLM"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/rss+xml（2026-12-15）：计算语言学/LLM 论文一手"
+    },
+    {
+      "id": "src-arxiv-cs-ai",
+      "name": "arXiv cs.AI RSS",
+      "url": "https://rss.arxiv.org/rss/cs.AI",
+      "connectorType": "rss",
+      "category": "T2·Harness/RSI",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "arXiv",
+        "cs.AI",
+        "论文",
+        "Agent"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/rss+xml（2026-12-15）：AI 综合论文一手，Harness/RSI/Agent 论文来源"
+    },
+    {
+      "id": "src-arxiv-cs-se",
+      "name": "arXiv cs.SE RSS",
+      "url": "https://rss.arxiv.org/rss/cs.SE",
+      "connectorType": "rss",
+      "category": "T2·Harness/RSI",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "arXiv",
+        "cs.SE",
+        "论文",
+        "Agent工程"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/rss+xml（2026-12-15）：软件工程论文一手"
+    },
+    {
+      "id": "src-smol-ai-news",
+      "name": "AINews (smol.ai)",
+      "url": "https://news.smol.ai/rss.xml",
+      "connectorType": "rss",
+      "category": "T2·Harness/RSI",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "AINews",
+        "smol.ai",
+        "每日摘要",
+        "Harness"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/xml（2026-12-15，~2.2MB）：每日 AI 工程摘要 RSS"
+    },
+    {
+      "id": "src-palantir-blog",
+      "name": "Palantir Blog RSS",
+      "url": "https://blog.palantir.com/feed",
+      "connectorType": "rss",
+      "category": "T4·珠宝3D/企业AI",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T4",
+      "language": "en",
+      "tags": [
+        "Palantir",
+        "Ontology",
+        "企业AI"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 text/xml（2026-12-15）：Palantir 官方博客，本体论/企业级 AI 落地一手"
+    },
+    {
+      "id": "src-producthunt-feed",
+      "name": "Product Hunt Feed",
+      "url": "https://www.producthunt.com/feed",
+      "connectorType": "rss",
+      "category": "T3·OPC/出海",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T3",
+      "language": "en",
+      "tags": [
+        "Product Hunt",
+        "独立产品",
+        "出海"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/atom+xml（2026-12-15，Atom <entry>）：独立开发者新品首发"
+    },
+    {
+      "id": "src-juejin-rss",
+      "name": "掘金 RSS",
+      "url": "https://juejin.cn/rss",
+      "connectorType": "rss",
+      "category": "T5·A股量化",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T5",
+      "language": "zh",
+      "tags": [
+        "掘金",
+        "中文开发者",
+        "全站RSS"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 text/xml（2026-12-15）：中文开发者社区全站 RSS，噪声较大，依赖 lens 关键词过滤"
+    },
+    {
+      "id": "src-gh-codex-releases",
+      "name": "GitHub Releases · openai/codex",
+      "url": "https://api.github.com/repos/openai/codex/releases?per_page=5",
+      "connectorType": "api",
+      "category": "T2·Harness/RSI",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "GitHub Releases",
+        "Codex",
+        "Harness"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/json（2026-12-15，ETag 可用）：Codex 官方 Release；匿名 60 次/h，crawler 已做 ETag 条件请求 + 45min 缓存 + 小时预算"
+    },
+    {
+      "id": "src-gh-mcp-servers-releases",
+      "name": "GitHub Releases · modelcontextprotocol/servers",
+      "url": "https://api.github.com/repos/modelcontextprotocol/servers/releases?per_page=5",
+      "connectorType": "api",
+      "category": "T2·Harness/RSI",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "GitHub Releases",
+        "MCP"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/json（2026-12-15，ETag 可用）：MCP 官方 servers Release；共享 GitHub 匿名限额预算"
+    },
+    {
+      "id": "src-gh-hermes-agent-releases",
+      "name": "GitHub Releases · NousResearch/hermes-agent",
+      "url": "https://api.github.com/repos/NousResearch/hermes-agent/releases?per_page=5",
+      "connectorType": "api",
+      "category": "T2·Harness/RSI",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T2",
+      "language": "en",
+      "tags": [
+        "GitHub Releases",
+        "Hermes Agent"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/json（2026-12-15，ETag 可用）：Hermes Agent Release；共享 GitHub 匿名限额预算"
+    },
+    {
+      "id": "src-gh-weknora-releases",
+      "name": "GitHub Releases · Tencent/WeKnora",
+      "url": "https://api.github.com/repos/Tencent/WeKnora/releases?per_page=5",
+      "connectorType": "api",
+      "category": "T4·珠宝3D/企业AI",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T4",
+      "language": "multi",
+      "tags": [
+        "GitHub Releases",
+        "WeKnora",
+        "知识中台"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/json（2026-12-15，ETag 可用）：腾讯 WeKnora（文档理解/知识中台）Release"
+    },
+    {
+      "id": "src-gh-qlib-releases",
+      "name": "GitHub Releases · microsoft/qlib",
+      "url": "https://api.github.com/repos/microsoft/qlib/releases?per_page=5",
+      "connectorType": "api",
+      "category": "T5·A股量化",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T5",
+      "language": "en",
+      "tags": [
+        "GitHub Releases",
+        "qlib",
+        "量化"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/json（2026-12-15，ETag 可用）：微软 qlib AI 量化平台 Release"
+    },
+    {
+      "id": "src-gh-rd-agent-releases",
+      "name": "GitHub Releases · microsoft/RD-Agent",
+      "url": "https://api.github.com/repos/microsoft/RD-Agent/releases?per_page=5",
+      "connectorType": "api",
+      "category": "T5·A股量化",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T5",
+      "language": "en",
+      "tags": [
+        "GitHub Releases",
+        "RD-Agent",
+        "量化"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/json（2026-12-15，ETag 可用）：微软 RD-Agent（研发自动化 Agent）Release"
+    },
+    {
+      "id": "src-gh-akshare-releases",
+      "name": "GitHub Releases · akfamily/akshare",
+      "url": "https://api.github.com/repos/akfamily/akshare/releases?per_page=5",
+      "connectorType": "api",
+      "category": "T5·A股量化",
+      "tier": 1,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T5",
+      "language": "zh",
+      "tags": [
+        "GitHub Releases",
+        "akshare",
+        "A股数据"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/json（2026-12-15，ETag 可用）：akshare 财经数据接口库 Release（数据源变更需关注）"
+    },
+    {
+      "id": "src-openrouter-models-api",
+      "name": "OpenRouter Models API",
+      "url": "https://openrouter.ai/api/v1/models",
+      "connectorType": "api",
+      "category": "T1·Token治理/成本",
+      "tier": 2,
+      "scope": "global",
+      "enabled": true,
+      "topic": "T1",
+      "language": "en",
+      "tags": [
+        "OpenRouter",
+        "模型定价",
+        "新模型"
+      ],
+      "reviewRequired": false,
+      "notes": "本机实测 200 application/json（2026-12-15，469 个模型）：适配器仅取 created 在最近 30 天内（OPENROUTER_NEW_MODEL_WINDOW_DAYS 可调）的新模型并附带定价；无持久化状态，定价变动检测列为后续项"
     }
   ],
   "roles": [
@@ -228,9 +696,43 @@
       "lens": {
         "name": "个人 AI 实战与模型前沿滤镜",
         "description": "Tier 1 官方一手门槛 60 分、Tier 2 聚合社区门槛 76 分；过滤营销水文，聚焦模型发布、多模态、Agent 与工程实践",
-        "keywords": ["AI", "Agent", "大模型", "开源", "MCP", "多模态", "推理", "视频生成", "音频", "FLUX", "Claude", "Gemini", "DeepSeek", "Qwen", "Mistral", "API", "Harness"],
-        "entities": ["OpenAI", "Anthropic", "DeepMind", "Google", "Qwen", "DeepSeek", "Mistral", "BFL", "OpenRouter", "Hugging Face"],
-        "redlineKeywords": ["重大安全漏洞", "API停服", "开源协议变更", "供应链投毒"],
+        "keywords": [
+          "AI",
+          "Agent",
+          "大模型",
+          "开源",
+          "MCP",
+          "多模态",
+          "推理",
+          "视频生成",
+          "音频",
+          "FLUX",
+          "Claude",
+          "Gemini",
+          "DeepSeek",
+          "Qwen",
+          "Mistral",
+          "API",
+          "Harness"
+        ],
+        "entities": [
+          "OpenAI",
+          "Anthropic",
+          "DeepMind",
+          "Google",
+          "Qwen",
+          "DeepSeek",
+          "Mistral",
+          "BFL",
+          "OpenRouter",
+          "Hugging Face"
+        ],
+        "redlineKeywords": [
+          "重大安全漏洞",
+          "API停服",
+          "开源协议变更",
+          "供应链投毒"
+        ],
         "tier1Threshold": 60,
         "tier2Threshold": 76,
         "tier3Threshold": 80,

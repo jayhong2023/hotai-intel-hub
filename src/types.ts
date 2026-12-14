@@ -48,8 +48,13 @@ export interface Source {
   orgId: string | null;
   name: string;
   url: string;
+  urlCanon?: string;
   connectorType: ConnectorType;
   category: string;
+  topic?: string;
+  tags?: string[];
+  language?: 'zh' | 'en' | 'multi' | '';
+  reviewRequired?: boolean;
   tier: 1 | 2 | 3;
   enabled: boolean;
   lastFetchedAt: string | null;

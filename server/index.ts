@@ -592,6 +592,47 @@ app.post('/api/settings/llm/test', async (_req, res) => {
 // ==========================================
 // 9. Agent-First Open API (MCP / Skill Ready)
 // ==========================================
+// Read-only three-key fingerprint feed for cross-pipeline dedupe (Hermes / Codex consume, never write).
+app.get('/api/v1/agent/fingerprints', (req, res) => {
+  const limit = Math.min(500, Math.max(1, Number(req.query.limit || 200)));
+  const sinceRaw = String(req.query.since || '').trim();
+  let sinceMs = Date.now() - 7 * 24 * 3600 * 1000;
+  if (/^\d{4}-\d{2}-\d{2}/.test(sinceRaw)) {
+    const parsed = Date.parse(sinceRaw.length === 10 ? `${sinceRaw}T00:00:00.000Z` : sinceRaw);
+    if (!Number.isNaN(parsed)) sinceMs = parsed;
+  }
+  const sinceIso = new Date(sinceMs).toISOString();
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT ea.canonical_id, ea.url_canon, ea.title_hash, ea.event_id, ea.published_at,
+              e.first_seen_at, e.category, e.title
+       FROM event_articles ea
+       JOIN events e ON e.id = ea.event_id
+       WHERE ea.published_at >= ?
+       ORDER BY ea.published_at DESC
+       LIMIT ?`
+    )
+    .all(sinceIso, limit) as Array<Record<string, unknown>>;
+
+  res.json({
+    schema: 'hotai.agent.fingerprints.v1',
+    generatedAt: new Date().toISOString(),
+    since: sinceIso,
+    count: rows.length,
+    fingerprints: rows.map((r) => ({
+      canonicalId: String(r.canonical_id || ''),
+      urlCanon: String(r.url_canon || ''),
+      titleHash: String(r.title_hash || ''),
+      eventId: String(r.event_id),
+      topics: [String(r.category || '')],
+      title: String(r.title || ''),
+      publishedAt: String(r.published_at || ''),
+      firstSeen: String(r.first_seen_at || ''),
+    })),
+  });
+});
+
 app.get('/api/v1/agent/events', (req, res) => {
   const orgId = String(req.query.orgId || 'org-personal-main');
   const limit = Math.min(20, Math.max(1, Number(req.query.limit || 5)));

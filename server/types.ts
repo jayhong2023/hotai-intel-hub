@@ -48,8 +48,16 @@ export interface Source {
   orgId: string | null;
   name: string;
   url: string;
+  /** Canonicalized URL used as the idempotency / dedupe key. */
+  urlCanon?: string;
   connectorType: ConnectorType;
   category: string;
+  /** Topic bucket T1..T7 (see presets/personal-ai.json) when provided by the preset. */
+  topic?: string;
+  tags?: string[];
+  language?: 'zh' | 'en' | 'multi' | '';
+  /** True when the source's DOM/parser output needs a human sampling check before trusting it. */
+  reviewRequired?: boolean;
   tier: 1 | 2 | 3;
   enabled: boolean;
   lastFetchedAt: string | null;
@@ -177,6 +185,8 @@ export interface WorkspaceModeState {
 }
 
 export interface PresetSourceSpec {
+  /** Optional stable DB id (e.g. `src-aihot-items-api`) so seeds / presets stay idempotent. */
+  id?: string;
   name: string;
   url: string;
   connectorType: ConnectorType;
@@ -185,6 +195,10 @@ export interface PresetSourceSpec {
   scope?: 'global' | 'tenant' | 'org';
   enabled?: boolean;
   notes?: string;
+  tags?: string[];
+  topic?: string;
+  language?: 'zh' | 'en' | 'multi';
+  reviewRequired?: boolean;
 }
 
 export interface PresetPushPlaceholder {

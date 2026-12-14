@@ -115,14 +115,36 @@ async function run() {
     assert.equal(personalSourcesRes.status, 200);
     const tier1Count = personalSourcesRes.data.sources.filter((s) => s.tier === 1).length;
     const tier2Count = personalSourcesRes.data.sources.filter((s) => s.tier === 2).length;
-    assert.equal(personalSourcesRes.data.sources.length, 20, 'Personal space should seed 20 verified AI sources');
-    assert.equal(tier1Count, 10, 'Should have 10 Tier 1 official sources');
-    assert.equal(tier2Count, 10, 'Should have 10 Tier 2 aggregator/community/CN sources');
+    assert.equal(personalSourcesRes.data.sources.length, 36, 'Personal space should seed 36 sources (20 existing + 16 new)');
+    assert.equal(tier1Count, 21, 'Should have 21 Tier 1 sources (10 official + 4 arXiv + 7 GitHub Releases)');
+    assert.equal(tier2Count, 15, 'Should have 15 Tier 2 sources (10 original + smol.ai/Palantir/ProductHunt/掘金/OpenRouter Models)');
     assert.ok(
       !personalSourcesRes.data.sources.some((s) => s.url.includes('36kr.com/feed')),
       'Dead source 36kr.com/feed must be removed'
     );
-    console.log(`[PASS] 2. Default 20 Verified AI Sources Loaded (Tier1=${tier1Count}, Tier2=${tier2Count}, dead 36kr removed)`);
+    // Measured-failed sources from the draft must never be added
+    const allSourceUrls = personalSourcesRes.data.sources.map((s) => s.url).join('\n');
+    for (const banned of ['geekpark.net', 'sspai.com', 'rsshub.app', 'TRELLIS', 'Hunyuan3D-2', 'TripoSG']) {
+      assert.ok(!allSourceUrls.includes(banned), `Measured-failed source must not be seeded: ${banned}`);
+    }
+    // New source metadata fields (id/topic/tags/language/urlCanon/reviewRequired) must round-trip from the preset
+    const arxivLg = personalSourcesRes.data.sources.find((s) => s.id === 'src-arxiv-cs-lg');
+    assert.ok(arxivLg, 'New source src-arxiv-cs-lg must exist');
+    assert.equal(arxivLg!.topic, 'T1');
+    assert.equal(arxivLg!.language, 'en');
+    assert.equal(arxivLg!.reviewRequired, false);
+    assert.ok(Array.isArray(arxivLg!.tags) && arxivLg!.tags!.includes('arXiv'));
+    assert.equal(arxivLg!.urlCanon, 'https://rss.arxiv.org/rss/cs.LG');
+    const ghCodex = personalSourcesRes.data.sources.find((s) => s.id === 'src-gh-codex-releases');
+    assert.ok(ghCodex, 'GitHub Releases source src-gh-codex-releases must exist');
+    assert.equal(ghCodex!.connectorType, 'api');
+    assert.equal(ghCodex!.tier, 1);
+    const openrouterModels = personalSourcesRes.data.sources.find((s) => s.id === 'src-openrouter-models-api');
+    assert.ok(openrouterModels, 'OpenRouter Models API source must exist');
+    assert.equal(openrouterModels!.tier, 2);
+    console.log(
+      `[PASS] 2. Default 36 Sources Loaded (Tier1=${tier1Count}, Tier2=${tier2Count}, dead/banned sources absent, new metadata fields present)`
+    );
 
     // ---------------------------------------------------------
     // 2. Pure Personal Mode Toggle, Persistence & Demo Recovery
@@ -134,6 +156,12 @@ async function run() {
     assert.equal(pureRes.status, 200);
     assert.equal(pureRes.data.workspaceMode.personalPureMode, true);
     assert.equal(pureRes.data.workspaceMode.hasDemoTenant, false);
+
+    // Re-seeding on pure-mode switch must not resurrect retired sources or duplicate preset sources
+    const pureSourcesRes = await req<{ sources: Source[] }>('/api/orgs/org-personal-main/sources');
+    assert.equal(pureSourcesRes.status, 200);
+    assert.equal(pureSourcesRes.data.sources.length, 36, 'Pure-mode re-seed must keep exactly 36 sources (idempotent by url_canon)');
+    assert.equal(new Set(pureSourcesRes.data.sources.map((s) => s.urlCanon || s.url)).size, 36, 'No duplicate global sources after re-seed');
 
     // Simulate page refresh -> bootstrap must reflect persisted pure personal mode
     const bootPure = await req<{
@@ -202,7 +230,7 @@ async function run() {
     // 4. Real Multi-Connector Crawling (4 Pitfalls + RSS/Web/API + Honest Failure)
     // ---------------------------------------------------------
     console.log('--- Running Real Live Crawls (RSS / Web / API + Failure Check) ---');
-    const [aihotApiRes, aihotRssRes, openaiRssRes, mistralRssRes, hfPapersRes, hnAlgoliaRes, bflWebRes, anthropicWebRes] =
+    const [aihotApiRes, aihotRssRes, openaiRssRes, mistralRssRes, hfPapersRes, hnAlgoliaRes, bflWebRes, anthropicWebRes, arxivLgRes, productHuntRes, ghCodexRes] =
       await Promise.all([
         crawlSource(makeTempSource({ name: 'AIHOT Public Items API', url: 'https://aihot.news/api/v1/items?limit=50', connectorType: 'api', tier: 2 })),
         crawlSource(makeTempSource({ name: 'AIHOT Daily Digest RSS', url: 'https://aihot.news/feed/daily.xml', connectorType: 'rss', tier: 2 })),
@@ -212,6 +240,9 @@ async function run() {
         crawlSource(makeTempSource({ name: 'Hacker News High-Signal API', url: 'https://hn.algolia.com/api/v1/search_by_date?tags=story&numericFilters=points>50', connectorType: 'api', tier: 2 })),
         crawlSource(makeTempSource({ name: 'Black Forest Labs Blog', url: 'https://bfl.ai/blog', connectorType: 'web', tier: 1 })),
         crawlSource(makeTempSource({ name: 'Anthropic Newsroom', url: 'https://www.anthropic.com/news', connectorType: 'web', tier: 1 })),
+        crawlSource(makeTempSource({ name: 'arXiv cs.LG RSS', url: 'https://rss.arxiv.org/rss/cs.LG', connectorType: 'rss', tier: 1 })),
+        crawlSource(makeTempSource({ name: 'Product Hunt Feed', url: 'https://www.producthunt.com/feed', connectorType: 'rss', tier: 2 })),
+        crawlSource(makeTempSource({ name: 'GitHub Releases · openai/codex', url: 'https://api.github.com/repos/openai/codex/releases?per_page=5', connectorType: 'api', tier: 1 })),
       ]);
 
     const liveChecks = [
@@ -223,6 +254,9 @@ async function run() {
       { label: 'HN Algolia (api)', r: hnAlgoliaRes },
       { label: 'BFL Blog (web)', r: bflWebRes },
       { label: 'Anthropic News (web)', r: anthropicWebRes },
+      { label: 'arXiv cs.LG (rss, new)', r: arxivLgRes },
+      { label: 'Product Hunt (atom, new)', r: productHuntRes },
+      { label: 'GitHub Releases codex (api, new)', r: ghCodexRes },
     ];
     for (const c of liveChecks) {
       assert.ok(c.r.items.length > 0, `${c.label} should fetch real items, got status=${c.r.status} err=${c.r.error}`);
@@ -232,6 +266,24 @@ async function run() {
       );
     }
     assert.ok((openaiRssRes.bytesRead || 0) > 400_000, 'OpenAI RSS should read full large response (>400KB)');
+    assert.ok(ghCodexRes.status.startsWith('ok_live_json'), `GitHub Releases adapter should return ok_live_json, got ${ghCodexRes.status}`);
+    assert.ok(ghCodexRes.items[0].url.includes('/releases/tag/'), 'GitHub Releases items must link to the tag page');
+    assert.ok(
+      (ghCodexRes.items[0].canonicalId || '').startsWith('gh:'),
+      `GitHub Releases item must carry gh: canonical id, got ${ghCodexRes.items[0].canonicalId}`
+    );
+    assert.ok(arxivLgRes.items[0].canonicalId?.startsWith('arxiv:'), 'arXiv items must carry arxiv: canonical id');
+    assert.ok(arxivLgRes.items[0].urlCanon?.startsWith('https://arxiv.org/abs/'), 'arXiv urlCanon must be version-normalized');
+    // GitHub Releases API throttling/caching: a second crawl within TTL must be served from cache (no extra API call)
+    const ghCodexAgain = await crawlSource(
+      makeTempSource({ name: 'GitHub Releases · openai/codex', url: 'https://api.github.com/repos/openai/codex/releases?per_page=5', connectorType: 'api', tier: 1 })
+    );
+    assert.ok(
+      ghCodexAgain.status.startsWith('ok_live_cache_hit'),
+      `Second GitHub crawl within TTL must hit cache, got status=${ghCodexAgain.status}`
+    );
+    assert.equal(ghCodexAgain.items.length, ghCodexRes.items.length, 'Cached GitHub crawl must return the same item count');
+    console.log(`[PASS] 4b. New sources live (arXiv/ProductHunt/GitHub Releases) + GitHub ETag cache hit verified`);
 
     // Ingest 2 real sources through the HTTP API (1 RSS + 1 Web) so real crawled events enter the shared fact base!
     const ingestRss = await req<{ itemsFetched: number; articlesAccepted: number; details: Array<{ status: string; sampleTitles: string[] }> }>(
@@ -240,6 +292,31 @@ async function run() {
     );
     assert.equal(ingestRss.status, 200);
     assert.ok(ingestRss.data.itemsFetched > 0, 'API ingest for AIHOT should fetch real items');
+
+    // Three-key dedupe: re-ingesting the very same source must accept 0 new articles
+    const ingestRssAgain = await req<{ itemsFetched: number; articlesAccepted: number; details: Array<{ status: string; accepted: number }> }>(
+      '/api/orgs/org-personal-main/ingest',
+      { method: 'POST', body: JSON.stringify({ sourceId: 'src-aihot-items-api' }) }
+    );
+    assert.equal(ingestRssAgain.status, 200);
+    assert.ok(ingestRssAgain.data.itemsFetched > 0, 'Second AIHOT ingest should still fetch items');
+    assert.equal(ingestRssAgain.data.articlesAccepted, 0, 'Second ingest of the same source must be fully deduped (url_canon/canonical_id/title_hash)');
+
+    // Read-only cross-pipeline fingerprint feed exposes the three dedupe keys
+    const fpRes = await req<{
+      schema: string;
+      count: number;
+      fingerprints: Array<{ canonicalId: string; urlCanon: string; titleHash: string; eventId: string; topics: string[] }>;
+    }>('/api/v1/agent/fingerprints?since=' + new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10));
+    assert.equal(fpRes.status, 200);
+    assert.equal(fpRes.data.schema, 'hotai.agent.fingerprints.v1');
+    assert.ok(fpRes.data.count >= 1, 'Fingerprint feed should expose ingested article fingerprints');
+    const aihotFp = fpRes.data.fingerprints.find((f) => f.canonicalId.startsWith('aihot:'));
+    assert.ok(aihotFp, 'Fingerprints must include aihot:<id> canonical ids from the AIHOT ingest');
+    assert.ok(aihotFp!.urlCanon.startsWith('https://'), 'Fingerprint urlCanon must be populated');
+    assert.equal(aihotFp!.titleHash.length, 16, 'Fingerprint titleHash must be 16 hex chars');
+    assert.ok(aihotFp!.eventId.startsWith('evt-'), 'Fingerprint must link back to its event');
+    console.log(`[PASS] 4c. Three-key dedupe on re-ingest (accepted=0) + /api/v1/agent/fingerprints verified (count=${fpRes.data.count})`);
 
     const ingestWeb = await req<{ itemsFetched: number; articlesAccepted: number; details: Array<{ status: string; sampleTitles: string[] }> }>(
       '/api/orgs/org-personal-main/ingest',

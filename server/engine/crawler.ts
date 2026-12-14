@@ -1,11 +1,19 @@
 import zlib from 'node:zlib';
 import type { Source } from '../types.ts';
+import { enrichWithDedupeKeys } from './dedupe.ts';
 
 export interface CrawledItem {
   title: string;
   url: string;
   snippet: string;
   publishedAt: string;
+  /** RSS/Atom <guid>/<id>, used as an extra canonical-id extraction hint. */
+  guid?: string;
+  /** Adapter-provided canonical id (e.g. `aihot:<id>`, `or-model:<id>`). */
+  canonicalId?: string;
+  /** Filled by crawlSource via enrichWithDedupeKeys(). */
+  urlCanon?: string;
+  titleHash?: string;
 }
 
 export interface CrawlResult {
@@ -61,6 +69,54 @@ function releaseSlot(): void {
   activeRequests = Math.max(0, activeRequests - 1);
   const next = waitQueue.shift();
   if (next) next();
+}
+
+// ---------------------------------------------------------------------------
+// Response cache (ETag / If-Modified-Since + TTL) and GitHub API rate budgeting.
+// GitHub Releases API allows only 60 anonymous requests/hour per IP, so each
+// api.github.com source is cached (default 45 min) + conditionally revalidated
+// (304 responses do not count against the GitHub quota) and globally budgeted.
+// ---------------------------------------------------------------------------
+interface ResponseCacheEntry {
+  etag?: string;
+  lastModified?: string;
+  items: CrawledItem[];
+  status: string;
+  bytesRead?: number;
+  fetchedAt: number;
+}
+
+const responseCache = new Map<string, ResponseCacheEntry>();
+const GITHUB_API_HOST = 'api.github.com';
+const GITHUB_CACHE_TTL_MS =
+  Math.max(1, Number(process.env.GITHUB_CACHE_TTL_MINUTES || 45)) * 60_000;
+const GITHUB_HOURLY_BUDGET = Math.max(1, Number(process.env.GITHUB_HOURLY_BUDGET || 40));
+const githubRequestTimestamps: number[] = [];
+
+function isGithubApiUrl(urlStr: string): boolean {
+  try {
+    return new URL(urlStr).hostname.toLowerCase() === GITHUB_API_HOST;
+  } catch {
+    return false;
+  }
+}
+
+function githubBudgetRemaining(): number {
+  const cutoff = Date.now() - 3600_000;
+  while (githubRequestTimestamps.length > 0 && githubRequestTimestamps[0] < cutoff) {
+    githubRequestTimestamps.shift();
+  }
+  return GITHUB_HOURLY_BUDGET - githubRequestTimestamps.length;
+}
+
+function cachedCrawlResult(entry: ResponseCacheEntry, started: number, status: string): CrawlResult {
+  return {
+    items: entry.items,
+    status: `${status} (${entry.items.length})`,
+    mode: 'live',
+    durationMs: Date.now() - started,
+    bytesRead: entry.bytesRead,
+  };
 }
 
 export function decodeHtmlEntities(input: string): string {
@@ -166,8 +222,9 @@ export function parseRssOrAtom(xml: string, baseUrl: string, limit = 8): Crawled
     const snippet = (extractXmlTag(block, 'description') || extractXmlTag(block, 'content:encoded')).slice(0, 300);
     const pub = extractXmlTag(block, 'pubDate') || extractXmlTag(block, 'dc:date') || extractXmlTag(block, 'date');
     const publishedAt = parseDateSafe(pub) || new Date().toISOString();
+    const guid = extractXmlTag(block, 'guid') || undefined;
     if (title && url) {
-      items.push({ title, url, snippet: snippet || title, publishedAt });
+      items.push({ title, url, snippet: snippet || title, publishedAt, guid });
     }
   }
 
@@ -180,8 +237,9 @@ export function parseRssOrAtom(xml: string, baseUrl: string, limit = 8): Crawled
       const snippet = (extractXmlTag(block, 'summary') || extractXmlTag(block, 'content')).slice(0, 300);
       const pub = extractXmlTag(block, 'published') || extractXmlTag(block, 'updated');
       const publishedAt = parseDateSafe(pub) || new Date().toISOString();
+      const guid = extractXmlTag(block, 'id') || undefined;
       if (title && url) {
-        items.push({ title, url, snippet: snippet || title, publishedAt });
+        items.push({ title, url, snippet: snippet || title, publishedAt, guid });
       }
     }
   }
@@ -194,7 +252,9 @@ export function parseRssOrAtom(xml: string, baseUrl: string, limit = 8): Crawled
  * 1) AIHOT Public Items API (/api/v1/items)
  * 2) Hugging Face Daily Papers API (/api/daily_papers)
  * 3) Hacker News Algolia High-Signal API (/api/v1/search_by_date)
- * 4) Generic JSON array / { items | data | articles | hits }
+ * 4) GitHub Releases API ([{ tag_name, name, html_url, body, published_at }])
+ * 5) OpenRouter Models API ({ data: [{ id, name, created, pricing }] }) — only models created within the recent window
+ * 6) Generic JSON array / { items | data | articles | hits }
  */
 export function parseJsonApiItems(parsed: unknown, baseUrl: string, limit = 10): CrawledItem[] {
   const items: CrawledItem[] = [];
@@ -214,8 +274,9 @@ export function parseJsonApiItems(parsed: unknown, baseUrl: string, limit = 10):
       const title = String(x.title || x.originalTitle || x.name || '').trim();
       const summary = String(x.summary || x.reason || x.description || x.content || title).trim();
       const pub = parseDateSafe(String(x.publishedAt || x.discoveredAt || x.created_at || '')) || new Date().toISOString();
+      const canonicalId = x.id !== undefined && x.id !== null && String(x.id).trim() ? `aihot:${String(x.id).trim()}` : undefined;
       if (title) {
-        items.push({ title, url, snippet: summary.slice(0, 300), publishedAt: pub });
+        items.push({ title, url, snippet: summary.slice(0, 300), publishedAt: pub, canonicalId });
       }
     }
     if (items.length > 0) return items;
@@ -262,6 +323,77 @@ export function parseJsonApiItems(parsed: unknown, baseUrl: string, limit = 10):
       }
     }
     if (items.length > 0) return items;
+  }
+
+  // Adapter E1: GitHub Releases API ([{ tag_name, name, html_url, body, published_at }])
+  if (
+    Array.isArray(parsed) &&
+    parsed.length > 0 &&
+    parsed[0] &&
+    typeof parsed[0] === 'object' &&
+    ('tag_name' in (parsed[0] as Record<string, unknown>) || 'html_url' in (parsed[0] as Record<string, unknown>))
+  ) {
+    for (const rel of (parsed as Array<Record<string, unknown>>).slice(0, limit)) {
+      const tag = String(rel.tag_name || '').trim();
+      const title = String(rel.name || '').trim() || tag;
+      const htmlUrl = String(rel.html_url || '').trim();
+      const url = htmlUrl ? safeResolveUrl(htmlUrl, baseUrl) : null;
+      const bodyText = typeof rel.body === 'string' ? stripTags(rel.body) : '';
+      const snippet = (bodyText || `Release ${tag}`).slice(0, 300);
+      const pub = parseDateSafe(String(rel.published_at || rel.created_at || '')) || new Date().toISOString();
+      if (title && url) {
+        items.push({ title, url, snippet, publishedAt: pub });
+      }
+    }
+    if (items.length > 0) return items;
+  }
+
+  // Adapter E2: OpenRouter Models API ({ data: [{ id, name, created, pricing, context_length }] })
+  // Without persistent state we only surface models created inside the recent window; pricing-change
+  // detection is a follow-up (see notes in presets/personal-ai.json).
+  if (
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    Array.isArray((parsed as Record<string, unknown>).data)
+  ) {
+    const rawModels = (parsed as { data: Array<Record<string, unknown>> }).data;
+    const firstModel = rawModels.length > 0 && rawModels[0] && typeof rawModels[0] === 'object' ? rawModels[0] : null;
+    if (firstModel && 'pricing' in firstModel && 'created' in firstModel) {
+      const windowDaysRaw = Number(process.env.OPENROUTER_NEW_MODEL_WINDOW_DAYS);
+      const windowDays = Number.isFinite(windowDaysRaw) && windowDaysRaw > 0 ? Math.min(365, windowDaysRaw) : 30;
+      const cutoffSec = Math.floor(Date.now() / 1000) - windowDays * 86400;
+      const recent = rawModels
+        .filter((m) => m && Number(m.created || 0) >= cutoffSec)
+        .sort((a, b) => Number(b.created || 0) - Number(a.created || 0))
+        .slice(0, limit);
+      for (const m of recent) {
+        const id = String(m.id || '').trim();
+        const name = String(m.name || id).trim();
+        if (!id || !name) continue;
+        const pricing = (m.pricing || {}) as Record<string, unknown>;
+        const fmt = (v: unknown) => {
+          const n = Number(v);
+          return Number.isFinite(n) && n > 0 ? `$${(n * 1e6).toFixed(2)}/M` : '$0/M';
+        };
+        const desc = stripTags(String(m.description || ''));
+        const priceNote = `定价 输入 ${fmt(pricing.prompt)} · 输出 ${fmt(pricing.completion)} · 上下文 ${Math.round(
+          Number(m.context_length || 0) / 1000
+        )}K`;
+        const snippet = `${priceNote}${desc ? ` · ${desc}` : ''}`.slice(0, 300);
+        const created = Number(m.created || 0);
+        const url = `https://openrouter.ai/${id}`;
+        items.push({
+          title: name,
+          url,
+          snippet,
+          publishedAt: created > 0 ? new Date(created * 1000).toISOString() : new Date().toISOString(),
+          canonicalId: `or-model:${id}`,
+        });
+      }
+      // Recognized shape: never fall through to the generic adapter (which would mint bogus "today" entries).
+      return items;
+    }
   }
 
   // Adapter D: Generic JSON array / { data | articles }
@@ -663,8 +795,18 @@ async function fetchAndReadWithTimeout(
   url: string,
   accept: string,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  maxBytes = MAX_RESPONSE_BYTES
-): Promise<{ ok: boolean; status: number; statusText: string; contentType: string; text: string; bytesRead: number }> {
+  maxBytes = MAX_RESPONSE_BYTES,
+  extraHeaders: Record<string, string> = {}
+): Promise<{
+  ok: boolean;
+  status: number;
+  statusText: string;
+  contentType: string;
+  text: string;
+  bytesRead: number;
+  etag: string;
+  lastModified: string;
+}> {
   await acquireSlot(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -676,6 +818,7 @@ async function fetchAndReadWithTimeout(
         Accept: accept,
         'Accept-Encoding': 'gzip, br',
         'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        ...extraHeaders,
       },
       signal: controller.signal,
     });
@@ -687,6 +830,8 @@ async function fetchAndReadWithTimeout(
       contentType: (res.headers.get('content-type') || '').toLowerCase(),
       text,
       bytesRead,
+      etag: res.headers.get('etag') || '',
+      lastModified: res.headers.get('last-modified') || '',
     };
   } finally {
     clearTimeout(timer);
@@ -729,17 +874,52 @@ export async function crawlSource(source: Source): Promise<CrawlResult> {
     };
   }
 
+  const githubApi = isGithubApiUrl(source.url);
+  const cached = responseCache.get(source.url);
+
+  // Serve fresh cached items without hitting the network. Mandatory for the GitHub Releases
+  // sources (anonymous quota 60/h shared per IP), and a cheap win wherever ETag is provided.
+  if (githubApi && cached && Date.now() - cached.fetchedAt < GITHUB_CACHE_TTL_MS) {
+    return cachedCrawlResult(cached, started, 'ok_live_cache_hit');
+  }
+  if (githubApi && githubBudgetRemaining() <= 0) {
+    if (cached) return cachedCrawlResult(cached, started, 'ok_live_cache_hit_budget_guard');
+    return {
+      items: [],
+      status: 'error_rate_budget_exhausted',
+      mode: 'live',
+      error: `GitHub API hourly budget (${GITHUB_HOURLY_BUDGET}) exhausted and no cached copy available`,
+      durationMs: Date.now() - started,
+    };
+  }
+
   try {
-    const accept =
-      source.connectorType === 'rss'
+    const accept = githubApi
+      ? 'application/vnd.github+json'
+      : source.connectorType === 'rss'
         ? 'application/rss+xml, application/atom+xml, application/xml, text/xml, text/plain;q=0.8, */*;q=0.5'
         : source.connectorType === 'api'
           ? 'application/json, application/xml, text/xml;q=0.8, */*;q=0.5'
           : 'text/html, application/xhtml+xml, application/xml;q=0.9, */*;q=0.8';
 
-    const res = await fetchAndReadWithTimeout(source.url, accept, DEFAULT_TIMEOUT_MS, MAX_RESPONSE_BYTES);
+    const extraHeaders: Record<string, string> = {};
+    if (cached?.etag) extraHeaders['If-None-Match'] = cached.etag;
+    if (cached?.lastModified) extraHeaders['If-Modified-Since'] = cached.lastModified;
+    if (githubApi) {
+      const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '';
+      if (token) extraHeaders['Authorization'] = `Bearer ${token}`;
+      extraHeaders['X-GitHub-Api-Version'] = '2022-11-28';
+      githubRequestTimestamps.push(Date.now());
+    }
+
+    const res = await fetchAndReadWithTimeout(source.url, accept, DEFAULT_TIMEOUT_MS, MAX_RESPONSE_BYTES, extraHeaders);
     const { text, bytesRead } = res;
-    const durationMs = Date.now() - started;
+
+    // Conditional revalidation: 304 means unchanged -> reuse cached items (GitHub does not bill 304s).
+    if (res.status === 304 && cached) {
+      cached.fetchedAt = Date.now();
+      return cachedCrawlResult(cached, started, 'ok_live_not_modified');
+    }
 
     if (!res.ok) {
       return {
@@ -747,7 +927,7 @@ export async function crawlSource(source: Source): Promise<CrawlResult> {
         status: `error_http_${res.status}`,
         mode: 'live',
         error: `HTTP ${res.status} ${res.statusText}`.trim(),
-        durationMs,
+        durationMs: Date.now() - started,
         bytesRead,
       };
     }
@@ -761,21 +941,47 @@ export async function crawlSource(source: Source): Promise<CrawlResult> {
         status: 'error_empty_response',
         mode: 'live',
         error: 'Empty response body',
-        durationMs,
+        durationMs: Date.now() - started,
         bytesRead,
       };
     }
 
-    // 1. JSON API payload (AIHOT API, HF Daily Papers, HN Algolia, generic JSON)
+    const finalize = (rawItems: CrawledItem[], status: string, error?: string): CrawlResult => {
+      const items = rawItems.length > 0 ? enrichWithDedupeKeys(rawItems) : [];
+      if (items.length > 0) {
+        if (responseCache.size > 500) responseCache.clear();
+        responseCache.set(source.url, {
+          etag: res.etag || undefined,
+          lastModified: res.lastModified || undefined,
+          items,
+          status,
+          bytesRead: res.bytesRead,
+          fetchedAt: Date.now(),
+        });
+      }
+      return {
+        items,
+        status,
+        mode: 'live',
+        error,
+        durationMs: Date.now() - started,
+        bytesRead: res.bytesRead,
+      };
+    };
+
+    // 1. JSON API payload (AIHOT API, HF Daily Papers, HN Algolia, GitHub Releases, OpenRouter Models, generic)
     if (ct.includes('json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
         const parsed = JSON.parse(trimmed) as unknown;
         const items = parseJsonApiItems(parsed, source.url, 10);
         if (items.length > 0) {
-          return { items, status: `ok_live_json (${items.length})`, mode: 'live', durationMs, bytesRead };
+          return finalize(items, `ok_live_json (${items.length})`);
         }
+        // Recognized JSON payload without extractable items: degrade honestly instead of
+        // scraping the raw JSON text as HTML.
+        return finalize([], 'degraded_no_extractable_items', 'JSON payload parsed but no new extractable items');
       } catch {
-        // fall through to XML/HTML parser
+        // not valid JSON — fall through to XML/HTML parser
       }
     }
 
@@ -786,30 +992,17 @@ export async function crawlSource(source: Source): Promise<CrawlResult> {
     if (isXmlByContent || isXmlByMime || source.connectorType === 'rss') {
       const rssItems = parseRssOrAtom(trimmed, source.url, 10);
       if (rssItems.length > 0) {
-        return { items: rssItems, status: `ok_live_rss (${rssItems.length})`, mode: 'live', durationMs, bytesRead };
+        return finalize(rssItems, `ok_live_rss (${rssItems.length})`);
       }
     }
 
     // 3. Real Generic HTML Web Scraping (zero mock data)
     const webItems = parseHtmlPage(trimmed, source.url, 8);
     if (webItems.length > 0) {
-      return {
-        items: webItems,
-        status: `ok_live_web (${webItems.length})`,
-        mode: 'live',
-        durationMs,
-        bytesRead,
-      };
+      return finalize(webItems, `ok_live_web (${webItems.length})`);
     }
 
-    return {
-      items: [],
-      status: 'degraded_no_extractable_items',
-      mode: 'live',
-      error: 'Fetched successfully but no structured articles/content could be extracted',
-      durationMs,
-      bytesRead,
-    };
+    return finalize([], 'degraded_no_extractable_items', 'Fetched successfully but no structured articles/content could be extracted');
   } catch (err) {
     const durationMs = Date.now() - started;
     const isAbort = err instanceof Error && (err.name === 'AbortError' || /abort|timeout/i.test(err.message));

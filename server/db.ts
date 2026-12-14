@@ -15,6 +15,7 @@ import type {
   SchedulerLog,
   PresetTemplate,
 } from './types.ts';
+import { canonicalizeUrl, computeTitleHash, extractCanonicalId } from './engine/dedupe.ts';
 
 let dbInstance: DatabaseSync | null = null;
 let currentDbPath: string | null = null;
@@ -122,8 +123,14 @@ function initSchema(db: DatabaseSync) {
       org_id TEXT,
       name TEXT NOT NULL,
       url TEXT NOT NULL,
+      url_canon TEXT,
       connector_type TEXT NOT NULL,
       category TEXT NOT NULL,
+      topic TEXT NOT NULL DEFAULT '',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      language TEXT NOT NULL DEFAULT '',
+      review_required INTEGER NOT NULL DEFAULT 0,
+      preset_managed INTEGER NOT NULL DEFAULT 0,
       tier INTEGER NOT NULL,
       enabled INTEGER NOT NULL DEFAULT 1,
       last_fetched_at TEXT,
@@ -154,6 +161,9 @@ function initSchema(db: DatabaseSync) {
       source_tier INTEGER NOT NULL,
       title TEXT NOT NULL,
       url TEXT NOT NULL,
+      url_canon TEXT,
+      title_hash TEXT,
+      canonical_id TEXT,
       snippet TEXT NOT NULL,
       published_at TEXT NOT NULL,
       score_a REAL NOT NULL,
@@ -269,6 +279,57 @@ function initSchema(db: DatabaseSync) {
   }
   if (!pushCols.some((c) => c.name === 'title_prefix')) {
     db.exec("ALTER TABLE push_channels ADD COLUMN title_prefix TEXT NOT NULL DEFAULT '';");
+  }
+
+  // Safe migration for pre-existing databases lacking source metadata / three-key dedupe columns
+  const sourceCols = db.prepare('PRAGMA table_info(sources)').all() as Array<{ name: string }>;
+  const addSourceCol = (name: string, ddl: string) => {
+    if (!sourceCols.some((c) => c.name === name)) db.exec(`ALTER TABLE sources ADD COLUMN ${ddl};`);
+  };
+  addSourceCol('url_canon', 'url_canon TEXT');
+  addSourceCol('tags_json', "tags_json TEXT NOT NULL DEFAULT '[]'");
+  addSourceCol('topic', "topic TEXT NOT NULL DEFAULT ''");
+  addSourceCol('language', "language TEXT NOT NULL DEFAULT ''");
+  addSourceCol('review_required', 'review_required INTEGER NOT NULL DEFAULT 0');
+  addSourceCol('preset_managed', 'preset_managed INTEGER NOT NULL DEFAULT 0');
+
+  const articleCols = db.prepare('PRAGMA table_info(event_articles)').all() as Array<{ name: string }>;
+  const addArticleCol = (name: string, ddl: string) => {
+    if (!articleCols.some((c) => c.name === name)) db.exec(`ALTER TABLE event_articles ADD COLUMN ${ddl};`);
+  };
+  addArticleCol('url_canon', 'url_canon TEXT');
+  addArticleCol('title_hash', 'title_hash TEXT');
+  addArticleCol('canonical_id', 'canonical_id TEXT');
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sources_url_canon ON sources(url_canon);
+    CREATE INDEX IF NOT EXISTS idx_articles_url_canon ON event_articles(url_canon);
+    CREATE INDEX IF NOT EXISTS idx_articles_canonical ON event_articles(canonical_id);
+    CREATE INDEX IF NOT EXISTS idx_articles_title_hash ON event_articles(title_hash, published_at);
+  `);
+
+  // Backfill dedupe keys for rows created before these columns existed
+  const missingSourceCanon = db.prepare('SELECT id, url FROM sources WHERE url_canon IS NULL').all() as Array<{
+    id: string;
+    url: string;
+  }>;
+  const updSourceCanon = db.prepare('UPDATE sources SET url_canon = ? WHERE id = ?');
+  for (const row of missingSourceCanon) {
+    updSourceCanon.run(canonicalizeUrl(row.url), row.id);
+  }
+
+  const missingArticleKeys = db
+    .prepare('SELECT id, url, title FROM event_articles WHERE url_canon IS NULL OR title_hash IS NULL OR canonical_id IS NULL')
+    .all() as Array<{ id: string; url: string; title: string }>;
+  const updArticleKeys = db.prepare('UPDATE event_articles SET url_canon = ?, title_hash = ?, canonical_id = ? WHERE id = ?');
+  for (const row of missingArticleKeys) {
+    const urlCanon = canonicalizeUrl(row.url);
+    updArticleKeys.run(
+      urlCanon,
+      computeTitleHash(row.title),
+      extractCanonicalId({ url: row.url }) || `url:${urlCanon}`,
+      row.id
+    );
   }
 
   // Ensure default scheduler config exists
@@ -471,14 +532,27 @@ export function listAllSources(): Source[] {
 }
 
 function mapSource(r: Record<string, unknown>): Source {
+  const url = String(r.url);
   return {
     id: String(r.id),
     tenantId: String(r.tenant_id),
     orgId: r.org_id ? String(r.org_id) : null,
     name: String(r.name),
-    url: String(r.url),
+    url,
+    urlCanon: r.url_canon ? String(r.url_canon) : canonicalizeUrl(url),
     connectorType: r.connector_type as Source['connectorType'],
     category: String(r.category),
+    topic: String(r.topic || ''),
+    tags: (() => {
+      try {
+        const parsed = JSON.parse(String(r.tags_json || '[]'));
+        return Array.isArray(parsed) ? parsed.map((t) => String(t)) : [];
+      } catch {
+        return [];
+      }
+    })(),
+    language: (String(r.language || '') as Source['language']) || '',
+    reviewRequired: Boolean(r.review_required),
     tier: Number(r.tier) as 1 | 2 | 3,
     enabled: Boolean(r.enabled),
     lastFetchedAt: r.last_fetched_at ? String(r.last_fetched_at) : null,
@@ -491,13 +565,21 @@ function mapSource(r: Record<string, unknown>): Source {
 export function upsertSource(src: Source): void {
   const db = getDb();
   db.prepare(`
-    INSERT INTO sources (id, tenant_id, org_id, name, url, connector_type, category, tier, enabled, last_fetched_at, last_status, item_count, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO sources (
+      id, tenant_id, org_id, name, url, url_canon, connector_type, category, topic, tags_json, language,
+      review_required, tier, enabled, last_fetched_at, last_status, item_count, notes
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       url = excluded.url,
+      url_canon = excluded.url_canon,
       connector_type = excluded.connector_type,
       category = excluded.category,
+      topic = excluded.topic,
+      tags_json = excluded.tags_json,
+      language = excluded.language,
+      review_required = excluded.review_required,
       tier = excluded.tier,
       enabled = excluded.enabled,
       notes = excluded.notes
@@ -507,8 +589,13 @@ export function upsertSource(src: Source): void {
     src.orgId,
     src.name,
     src.url,
+    src.urlCanon || canonicalizeUrl(src.url),
     src.connectorType,
     src.category,
+    src.topic || '',
+    JSON.stringify(src.tags || []),
+    src.language || '',
+    src.reviewRequired ? 1 : 0,
     src.tier,
     src.enabled ? 1 : 0,
     src.lastFetchedAt,

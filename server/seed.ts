@@ -1,5 +1,9 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { getAppSetting, getDb, setAppSetting } from './db.ts';
 import type { WorkspaceModeState } from './types.ts';
+import { canonicalizeUrl, sha1Hex } from './engine/dedupe.ts';
 
 export const PERSONAL_TENANT_ID = 'tenant-personal';
 export const PERSONAL_ORG_ID = 'org-personal-main';
@@ -12,6 +16,8 @@ const DEMO_ONLY_EVENT_IDS = [
   'evt-gba-tourism',
 ];
 
+const SOURCE_ID_RE = /^src-[a-z0-9-]{2,60}$/;
+
 function hoursAgo(h: number): string {
   return new Date(Date.now() - h * 3600 * 1000).toISOString();
 }
@@ -20,197 +26,56 @@ export interface GlobalSourceSeed {
   id: string;
   name: string;
   url: string;
+  urlCanon: string;
   connectorType: 'rss' | 'web' | 'api';
   category: string;
-  tier: 1 | 2;
+  tier: 1 | 2 | 3;
   notes: string;
+  enabled: boolean;
+  tags: string[];
+  topic: string;
+  language: string;
+  reviewRequired: boolean;
 }
 
-// 20 verified 200 OK AI primary + aggregator/community/CN sources (Tier 1: 10 @ threshold 60; Tier 2: 10 @ threshold 76)
-export const VERIFIED_AI_GLOBAL_SOURCES: GlobalSourceSeed[] = [
-  // Tier 1 (10 official primary sources, threshold 60)
-  {
-    id: 'src-openai-news',
-    name: 'OpenAI Official News',
-    url: 'https://openai.com/news/rss.xml',
-    connectorType: 'rss',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：OpenAI 模型与 API 发布公告（大体积 RSS ~887KB）',
-  },
-  {
-    id: 'src-claude-release-notes',
-    name: 'Claude Platform Release Notes',
-    url: 'https://platform.claude.com/docs/en/release-notes/feed.xml',
-    connectorType: 'rss',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：Claude 平台与开发者 API 发布日志',
-  },
-  {
-    id: 'src-anthropic-newsroom',
-    name: 'Anthropic Newsroom',
-    url: 'https://www.anthropic.com/news',
-    connectorType: 'web',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：Anthropic 官方新闻室（通用网页提取）',
-  },
-  {
-    id: 'src-deepmind-blog',
-    name: 'Google DeepMind Blog',
-    url: 'https://deepmind.google/blog/rss.xml',
-    connectorType: 'rss',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：Google DeepMind 前沿模型与研究博客',
-  },
-  {
-    id: 'src-google-ai-blog',
-    name: 'Google AI Official Blog',
-    url: 'https://blog.google/innovation-and-ai/technology/ai/rss/',
-    connectorType: 'rss',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：Google AI 官方技术与产品博客',
-  },
-  {
-    id: 'src-gemini-changelog',
-    name: 'Gemini API Release Notes',
-    url: 'https://aistudio.google.com/docs/changelog',
-    connectorType: 'web',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：Gemini API / AI Studio 官方更新日志（网页提取）',
-  },
-  {
-    id: 'src-qwen-research',
-    name: 'Qwen Official Research Blog',
-    url: 'https://qwen.ai/research/rss',
-    connectorType: 'rss',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：通义千问 Qwen 官方研究与开源模型博客',
-  },
-  {
-    id: 'src-deepseek-updates',
-    name: 'DeepSeek API Change Log',
-    url: 'https://api-docs.deepseek.com/updates/',
-    connectorType: 'web',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：DeepSeek API 更新日志（网页提取）',
-  },
-  {
-    id: 'src-mistral-news',
-    name: 'Mistral AI Official News',
-    url: 'https://mistral.ai/news/rss',
-    connectorType: 'rss',
-    category: 'AI官方一手',
-    tier: 1,
-    notes: 'Tier 1 官方一手：Mistral AI 官方新闻（text/plain 宽松 RSS 解析）',
-  },
-  {
-    id: 'src-bfl-blog',
-    name: 'Black Forest Labs Blog',
-    url: 'https://bfl.ai/blog',
-    connectorType: 'web',
-    category: '多模态与创意生成',
-    tier: 1,
-    notes: 'Tier 1 官方一手：BFL 官方博客，追踪 FLUX 图像/视频生成（网页抓取）',
-  },
-  // Tier 2 (10 aggregator/community/CN sources, threshold 76)
-  {
-    id: 'src-aihot-items-api',
-    name: 'AIHOT Public Items API',
-    url: 'https://aihot.news/api/v1/items?limit=50',
-    connectorType: 'api',
-    category: 'AI精选聚合',
-    tier: 2,
-    notes: 'Tier 2 精选聚合：AIHOT 公开精选 JSON API（gzip/br 压缩头）',
-  },
-  {
-    id: 'src-aihot-daily-rss',
-    name: 'AIHOT Daily Digest RSS',
-    url: 'https://aihot.news/feed/daily.xml',
-    connectorType: 'rss',
-    category: 'AI精选聚合',
-    tier: 2,
-    notes: 'Tier 2 精选聚合：AIHOT 每日精编日报 RSS',
-  },
-  {
-    id: 'src-hf-blog',
-    name: 'Hugging Face Blog',
-    url: 'https://huggingface.co/blog/feed.xml',
-    connectorType: 'rss',
-    category: '开源社区',
-    tier: 2,
-    notes: 'Tier 2 开源社区：Hugging Face 官方模型与工程博客',
-  },
-  {
-    id: 'src-hf-daily-papers',
-    name: 'Hugging Face Daily Papers API',
-    url: 'https://huggingface.co/api/daily_papers',
-    connectorType: 'api',
-    category: 'AI前沿论文',
-    tier: 2,
-    notes: 'Tier 2 论文社区：Hugging Face 每日精选论文 JSON API',
-  },
-  {
-    id: 'src-hn-algolia-api',
-    name: 'Hacker News High-Signal API',
-    url: 'https://hn.algolia.com/api/v1/search_by_date?tags=story&numericFilters=points>50',
-    connectorType: 'api',
-    category: '极客社区',
-    tier: 2,
-    notes: 'Tier 2 社区源：HN Algolia 高赞技术讨论 JSON API (points>50)',
-  },
-  {
-    id: 'src-github-trending',
-    name: 'GitHub Trending Daily RSS',
-    url: 'https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml',
-    connectorType: 'rss',
-    category: '开源社区',
-    tier: 2,
-    notes: 'Tier 2 社区源：每日 GitHub Trending 开源项目 RSS',
-  },
-  {
-    id: 'src-simon-willison',
-    name: "Simon Willison's Weblog",
-    url: 'https://simonwillison.net/atom/everything/',
-    connectorType: 'rss',
-    category: 'AI工程洞察',
-    tier: 2,
-    notes: 'Tier 2 社区源：一线 AI 工程师深度实测与工具拆解 Atom 源',
-  },
-  {
-    id: 'src-openrouter-blog',
-    name: 'OpenRouter Blog',
-    url: 'https://openrouter.ai/blog/feed.xml',
-    connectorType: 'rss',
-    category: 'AI工程洞察',
-    tier: 2,
-    notes: 'Tier 2 社区源：模型路由、Agent Harness 与 Token 优化 RSS',
-  },
-  {
-    id: 'src-qbitai',
-    name: '量子位 QbitAI',
-    url: 'https://www.qbitai.com/feed',
-    connectorType: 'rss',
-    category: '中文AI媒体',
-    tier: 2,
-    notes: 'Tier 2 中文媒体：国内 AI 产业与模型动态 RSS',
-  },
-  {
-    id: 'src-infoq-cn',
-    name: 'InfoQ 中文',
-    url: 'https://www.infoq.cn/feed',
-    connectorType: 'rss',
-    category: '中文技术媒体',
-    tier: 2,
-    notes: 'Tier 2 中文媒体：企业级架构、大模型工程落地与研发实践 RSS',
-  },
-];
+export const PERSONAL_PRESET_RELATIVE_PATH = path.join('presets', 'personal-ai.json');
+
+/**
+ * Single source of truth for the default global source pack: presets/personal-ai.json sharedSources.
+ * seed.ts no longer keeps a second hardcoded copy, so editing the preset can never be undone by
+ * re-seeding on "switch to pure personal mode".
+ */
+export function loadGlobalSourcesFromPersonalPreset(): GlobalSourceSeed[] {
+  const presetPath = path.join(process.cwd(), PERSONAL_PRESET_RELATIVE_PATH);
+  const raw = JSON.parse(fs.readFileSync(presetPath, 'utf8')) as {
+    sharedSources?: Array<Record<string, unknown>>;
+  };
+  const sources = Array.isArray(raw.sharedSources) ? raw.sharedSources : [];
+  return sources
+    .filter((s) => s && typeof s.url === 'string' && (s.scope === undefined || s.scope === 'global'))
+    .map((s) => {
+      const url = String(s.url);
+      const urlCanon = canonicalizeUrl(url);
+      const connectorType: GlobalSourceSeed['connectorType'] =
+        s.connectorType === 'rss' || s.connectorType === 'web' || s.connectorType === 'api' ? s.connectorType : 'rss';
+      const tier: GlobalSourceSeed['tier'] = s.tier === 1 || s.tier === 2 || s.tier === 3 ? s.tier : 2;
+      return {
+        id: typeof s.id === 'string' && SOURCE_ID_RE.test(s.id) ? s.id : `src-global-${sha1Hex(urlCanon).slice(0, 10)}`,
+        name: String(s.name || url),
+        url,
+        urlCanon,
+        connectorType,
+        category: String(s.category || '未分类'),
+        tier,
+        notes: typeof s.notes === 'string' ? s.notes : '',
+        enabled: s.enabled !== false,
+        tags: Array.isArray(s.tags) ? s.tags.map((t) => String(t)) : [],
+        topic: typeof s.topic === 'string' ? s.topic : '',
+        language: typeof s.language === 'string' ? s.language : '',
+        reviewRequired: Boolean(s.reviewRequired),
+      };
+    });
+}
 
 export function getWorkspaceModeState(): WorkspaceModeState {
   const db = getDb();
@@ -274,17 +139,78 @@ export function ensurePersonalSpace(): void {
     '用“成熟度标签 + 一句话核心结论 + 对个人构建者的可执行建议”输出解读。'
   );
 
-  // Seed 20 verified real AI global sources (idempotent by id or url)
-  const insertSource = db.prepare(`
-    INSERT OR IGNORE INTO sources (
-      id, tenant_id, org_id, name, url, connector_type, category, tier, enabled, last_fetched_at, last_status, item_count, notes
-    ) VALUES (?, '__global__', NULL, ?, ?, ?, ?, ?, 1, NULL, 'ready', 0, ?)
+  // Seed/reconcile global sources from presets/personal-ai.json (single source of truth).
+  // Idempotent by url_canon; metadata follows the preset, `enabled` of existing rows is preserved.
+  // Preset-managed rows that were removed from the preset are cleaned up so switching to pure
+  // personal mode can never resurrect retired sources.
+  const presetSources = loadGlobalSourcesFromPersonalPreset();
+  const existingGlobal = db
+    .prepare("SELECT id, url, url_canon, preset_managed FROM sources WHERE tenant_id = '__global__'")
+    .all() as Array<{ id: string; url: string; url_canon: string | null; preset_managed: number }>;
+  const byCanon = new Map<string, { id: string }>();
+  for (const row of existingGlobal) {
+    byCanon.set(row.url_canon || canonicalizeUrl(row.url), { id: row.id });
+  }
+
+  const updateGlobal = db.prepare(`
+    UPDATE sources SET
+      name = ?, url = ?, url_canon = ?, connector_type = ?, category = ?, tier = ?, notes = ?,
+      tags_json = ?, topic = ?, language = ?, review_required = ?, preset_managed = 1
+    WHERE id = ?
   `);
-  for (const s of VERIFIED_AI_GLOBAL_SOURCES) {
-    const existsByUrl = db.prepare("SELECT id FROM sources WHERE tenant_id = '__global__' AND url = ?").get(s.url);
-    if (!existsByUrl) {
-      insertSource.run(s.id, s.name, s.url, s.connectorType, s.category, s.tier, s.notes);
+  const insertGlobal = db.prepare(`
+    INSERT OR IGNORE INTO sources (
+      id, tenant_id, org_id, name, url, url_canon, connector_type, category, topic, tags_json, language,
+      review_required, preset_managed, tier, enabled, last_fetched_at, last_status, item_count, notes
+    ) VALUES (?, '__global__', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, NULL, 'ready', 0, ?)
+  `);
+
+  const keepIds = new Set<string>();
+  for (const s of presetSources) {
+    const existing = byCanon.get(s.urlCanon);
+    if (existing) {
+      keepIds.add(existing.id);
+      updateGlobal.run(
+        s.name,
+        s.url,
+        s.urlCanon,
+        s.connectorType,
+        s.category,
+        s.tier,
+        s.notes,
+        JSON.stringify(s.tags),
+        s.topic,
+        s.language,
+        s.reviewRequired ? 1 : 0,
+        existing.id
+      );
+    } else {
+      const idTaken = db.prepare('SELECT id FROM sources WHERE id = ?').get(s.id);
+      const newId = idTaken ? `src-global-${crypto.randomUUID().slice(0, 8)}` : s.id;
+      insertGlobal.run(
+        newId,
+        s.name,
+        s.url,
+        s.urlCanon,
+        s.connectorType,
+        s.category,
+        s.topic,
+        JSON.stringify(s.tags),
+        s.language,
+        s.reviewRequired ? 1 : 0,
+        s.tier,
+        s.enabled ? 1 : 0,
+        s.notes
+      );
+      keepIds.add(newId);
     }
+  }
+  const keepCanons = new Set(presetSources.map((s) => s.urlCanon));
+  const staleManaged = existingGlobal.filter(
+    (row) => row.preset_managed && !keepCanons.has(row.url_canon || canonicalizeUrl(row.url))
+  );
+  for (const row of staleManaged) {
+    db.prepare('DELETE FROM sources WHERE id = ?').run(row.id);
   }
 
   // Seed baseline AI event so first launch has live card structure immediately
@@ -447,13 +373,13 @@ export function seedDemoEnterprise(): void {
   // Tenant-scoped sources (real verifiable URLs + clean plugin extension points)
   const insertSource = db.prepare(`
     INSERT OR IGNORE INTO sources (
-      id, tenant_id, org_id, name, url, connector_type, category, tier, enabled, last_fetched_at, last_status, item_count, notes
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, 'ready', 0, ?)
+      id, tenant_id, org_id, name, url, url_canon, connector_type, category, tier, enabled, last_fetched_at, last_status, item_count, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, 'ready', 0, ?)
   `);
-  insertSource.run('src-ctf-official-news', DEMO_TENANT_ID, 'org-ctf-hq', '周大福珠宝集团官方新闻中心', 'https://www.ctfjewellerygroup.com/en/Media/news/', 'web', '集团官方动态', 1, '集团总部必看一手源（向下继承至所有下属组织）');
-  insertSource.run('src-ctf-hkex', DEMO_TENANT_ID, 'org-ctf-hq', '港交所披露易 · 珠宝与消费同行公告', 'https://www.hkexnews.hk/', 'web', '资本与竞品', 1, '监控周大福/老铺黄金/周生生/六福财报与重大公告');
-  insertSource.run('src-ctf-xhs', DEMO_TENANT_ID, 'org-ctf-brand', '小红书黄金饰品爆款趋势桥接器', 'bridge://social/xiaohongshu?topic=古法金,轻克重,黄金穿搭', 'social_bridge', '社媒舆情', 3, '品牌部专属社媒扩展点（L3 高门槛：需接入外部合规采集插件）');
-  insertSource.run('src-ctf-shuibei', DEMO_TENANT_ID, 'org-ctf-rd', '深圳水贝工艺与上游原料指数', 'https://api.internal.ctf-demo/shuibei-craft-index', 'internal', '工艺与供应链', 1, '研发中心专属私有信源扩展点：仅研发与授权组织可见');
+  insertSource.run('src-ctf-official-news', DEMO_TENANT_ID, 'org-ctf-hq', '周大福珠宝集团官方新闻中心', 'https://www.ctfjewellerygroup.com/en/Media/news/', canonicalizeUrl('https://www.ctfjewellerygroup.com/en/Media/news/'), 'web', '集团官方动态', 1, '集团总部必看一手源（向下继承至所有下属组织）');
+  insertSource.run('src-ctf-hkex', DEMO_TENANT_ID, 'org-ctf-hq', '港交所披露易 · 珠宝与消费同行公告', 'https://www.hkexnews.hk/', canonicalizeUrl('https://www.hkexnews.hk/'), 'web', '资本与竞品', 1, '监控周大福/老铺黄金/周生生/六福财报与重大公告');
+  insertSource.run('src-ctf-xhs', DEMO_TENANT_ID, 'org-ctf-brand', '小红书黄金饰品爆款趋势桥接器', 'bridge://social/xiaohongshu?topic=古法金,轻克重,黄金穿搭', canonicalizeUrl('bridge://social/xiaohongshu?topic=古法金,轻克重,黄金穿搭'), 'social_bridge', '社媒舆情', 3, '品牌部专属社媒扩展点（L3 高门槛：需接入外部合规采集插件）');
+  insertSource.run('src-ctf-shuibei', DEMO_TENANT_ID, 'org-ctf-rd', '深圳水贝工艺与上游原料指数', 'https://api.internal.ctf-demo/shuibei-craft-index', canonicalizeUrl('https://api.internal.ctf-demo/shuibei-craft-index'), 'internal', '工艺与供应链', 1, '研发中心专属私有信源扩展点：仅研发与授权组织可见');
 
   // Demo Events & Articles
   const insertEvent = db.prepare(`

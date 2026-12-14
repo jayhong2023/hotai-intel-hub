@@ -24,6 +24,7 @@ import type {
   TenantType,
 } from '../types.ts';
 import { generatePerspectivesForEvent } from './pipeline.ts';
+import { canonicalizeUrl } from './dedupe.ts';
 
 const PRESETS_DIR = path.join(process.cwd(), 'presets');
 
@@ -58,6 +59,9 @@ const VALID_DEPLOY_MODES = new Set(['saas', 'private']);
 const VALID_ROLE_TYPES = new Set<OrgRoleType>(['personal', 'hq', 'division', 'department']);
 const VALID_CONNECTOR_TYPES = new Set<ConnectorType>(['rss', 'web', 'api', 'social_bridge', 'internal']);
 const VALID_PUSH_PLATFORMS = new Set<PushPlatform>(['feishu', 'wecom', 'webhook']);
+const VALID_TOPICS = new Set(['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7']);
+const VALID_LANGUAGES = new Set(['zh', 'en', 'multi']);
+const SOURCE_ID_RE = /^src-[a-z0-9-]{2,60}$/;
 
 function isNonEmptyString(v: unknown, minLen = 1, maxLen = 2000): v is string {
   return typeof v === 'string' && v.trim().length >= minLen && v.trim().length <= maxLen;
@@ -83,8 +87,26 @@ function validateSourceSpec(raw: unknown, prefix: string, errors: string[]): Pre
   if (s.scope !== undefined && !['global', 'tenant', 'org'].includes(String(s.scope))) {
     errors.push(`${prefix}.scope 必须是 global/tenant/org`);
   }
+  if (s.id !== undefined && (typeof s.id !== 'string' || !SOURCE_ID_RE.test(s.id.trim()))) {
+    errors.push(`${prefix}.id 必须匹配 src-[a-z0-9-]{2,60}`);
+  }
+  if (s.tags !== undefined) {
+    if (!isStringArray(s.tags) || s.tags.length > 12 || s.tags.some((t) => t.trim().length === 0 || t.trim().length > 40)) {
+      errors.push(`${prefix}.tags 必须是最多 12 个、每个 1-40 字符的字符串数组`);
+    }
+  }
+  if (s.topic !== undefined && !VALID_TOPICS.has(String(s.topic))) {
+    errors.push(`${prefix}.topic 必须是 T1-T7 之一`);
+  }
+  if (s.language !== undefined && !VALID_LANGUAGES.has(String(s.language))) {
+    errors.push(`${prefix}.language 必须是 zh/en/multi 之一`);
+  }
+  if (s.reviewRequired !== undefined && typeof s.reviewRequired !== 'boolean') {
+    errors.push(`${prefix}.reviewRequired 必须是布尔值`);
+  }
 
   return {
+    id: typeof s.id === 'string' ? s.id.trim() : undefined,
     name: String(s.name || '').trim(),
     url: String(s.url || '').trim(),
     connectorType: s.connectorType as ConnectorType,
@@ -93,6 +115,10 @@ function validateSourceSpec(raw: unknown, prefix: string, errors: string[]): Pre
     scope: (s.scope as 'global' | 'tenant' | 'org' | undefined) || undefined,
     enabled: s.enabled === undefined ? true : Boolean(s.enabled),
     notes: typeof s.notes === 'string' ? s.notes.trim() : '',
+    tags: isStringArray(s.tags) ? s.tags.map((t) => t.trim()).filter(Boolean) : undefined,
+    topic: s.topic !== undefined ? String(s.topic) : undefined,
+    language: s.language !== undefined ? (String(s.language) as 'zh' | 'en' | 'multi') : undefined,
+    reviewRequired: s.reviewRequired === undefined ? undefined : Boolean(s.reviewRequired),
   };
 }
 
@@ -575,7 +601,7 @@ export async function applyPresetTemplate(input: {
       lensesCreated++;
 
       for (const src of role.sources) {
-        const srcId = `src-${crypto.randomUUID().slice(0, 8)}`;
+        const srcId = src.id && !db.prepare('SELECT id FROM sources WHERE id = ?').get(src.id) ? src.id : `src-${crypto.randomUUID().slice(0, 8)}`;
         const srcName = shouldReplaceEntity ? replaceEntityText(src.name, fromEntity, toEntity) : src.name;
         const srcUrl =
           shouldReplaceEntity && src.connectorType === 'social_bridge'
@@ -584,16 +610,22 @@ export async function applyPresetTemplate(input: {
         const srcNotes = shouldReplaceEntity ? replaceEntityText(src.notes || '', fromEntity, toEntity) : src.notes || '';
         db.prepare(`
           INSERT INTO sources (
-            id, tenant_id, org_id, name, url, connector_type, category, tier, enabled, last_fetched_at, last_status, item_count, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'ready', 0, ?)
+            id, tenant_id, org_id, name, url, url_canon, connector_type, category, topic, tags_json, language,
+            review_required, tier, enabled, last_fetched_at, last_status, item_count, notes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'ready', 0, ?)
         `).run(
           srcId,
           tenantId,
           orgId,
           srcName,
           srcUrl,
+          canonicalizeUrl(srcUrl),
           src.connectorType,
           src.category,
+          src.topic || '',
+          JSON.stringify(src.tags || []),
+          src.language || '',
+          src.reviewRequired ? 1 : 0,
           src.tier,
           src.enabled === false ? 0 : 1,
           srcNotes
@@ -644,20 +676,31 @@ export async function applyPresetTemplate(input: {
     const rootOrg = createdOrgs.find((o) => !o.parentId) || createdOrgs[0];
     for (const s of preset.sharedSources) {
       if (s.scope === 'global') {
+        const urlCanon = canonicalizeUrl(s.url);
         const existsGlobal = db
-          .prepare("SELECT id FROM sources WHERE tenant_id = '__global__' AND url = ?")
-          .get(s.url);
+          .prepare("SELECT id FROM sources WHERE tenant_id = '__global__' AND (url_canon = ? OR url = ? OR id = ?)")
+          .get(urlCanon, s.url, s.id || '__none__');
         if (!existsGlobal) {
+          const newId =
+            s.id && !db.prepare('SELECT id FROM sources WHERE id = ?').get(s.id)
+              ? s.id
+              : `src-${crypto.randomUUID().slice(0, 8)}`;
           db.prepare(`
             INSERT INTO sources (
-              id, tenant_id, org_id, name, url, connector_type, category, tier, enabled, last_fetched_at, last_status, item_count, notes
-            ) VALUES (?, '__global__', NULL, ?, ?, ?, ?, ?, ?, NULL, 'ready', 0, ?)
+              id, tenant_id, org_id, name, url, url_canon, connector_type, category, topic, tags_json, language,
+              review_required, tier, enabled, last_fetched_at, last_status, item_count, notes
+            ) VALUES (?, '__global__', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'ready', 0, ?)
           `).run(
-            `src-${crypto.randomUUID().slice(0, 8)}`,
+            newId,
             s.name,
             s.url,
+            urlCanon,
             s.connectorType,
             s.category,
+            s.topic || '',
+            JSON.stringify(s.tags || []),
+            s.language || '',
+            s.reviewRequired ? 1 : 0,
             s.tier,
             s.enabled === false ? 0 : 1,
             s.notes || ''
@@ -668,16 +711,22 @@ export async function applyPresetTemplate(input: {
         const srcName = shouldReplaceEntity ? replaceEntityText(s.name, fromEntity, toEntity) : s.name;
         db.prepare(`
           INSERT INTO sources (
-            id, tenant_id, org_id, name, url, connector_type, category, tier, enabled, last_fetched_at, last_status, item_count, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'ready', 0, ?)
+            id, tenant_id, org_id, name, url, url_canon, connector_type, category, topic, tags_json, language,
+            review_required, tier, enabled, last_fetched_at, last_status, item_count, notes
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'ready', 0, ?)
         `).run(
           `src-${crypto.randomUUID().slice(0, 8)}`,
           tenantId,
           rootOrg ? rootOrg.id : null,
           srcName,
           s.url,
+          canonicalizeUrl(s.url),
           s.connectorType,
           s.category,
+          s.topic || '',
+          JSON.stringify(s.tags || []),
+          s.language || '',
+          s.reviewRequired ? 1 : 0,
           s.tier,
           s.enabled === false ? 0 : 1,
           s.notes || ''
