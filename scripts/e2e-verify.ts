@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { EnvValidationError, validateEnvEntry } from '../server/env.ts';
 import { crawlSource } from '../server/engine/crawler.ts';
 import { dualScoreItem, DEFAULT_TIER_THRESHOLDS } from '../server/engine/pipeline.ts';
 import { shouldRunDailyPush } from '../server/engine/scheduler.ts';
@@ -595,12 +596,24 @@ async function run() {
     const envExistedBefore = fs.existsSync(envPath);
     const envBeforeContent = envExistedBefore ? fs.readFileSync(envPath, 'utf8') : null;
 
-    // B1: Reject newline injection, non-string types, and non-http protocols with HTTP 400
+    // B1: Reject newline/TAB injection, non-string types, and non-http protocols with HTTP 400
     const injectRes = await req<{ error: string }>('/api/settings/llm', {
       method: 'PUT',
       body: JSON.stringify({ baseUrl: 'https://api.deepseek.com/v1\nINJECTED_EVIL=1' }),
     });
     assert.equal(injectRes.status, 400, 'Newline injection in baseUrl must return 400');
+
+    const tabRes = await req<{ error: string }>('/api/settings/llm', {
+      method: 'PUT',
+      body: JSON.stringify({ fastModel: 'deepseek-chat\tINJECTED' }),
+    });
+    assert.equal(tabRes.status, 400, 'TAB (U+0009) control char in fastModel must return 400');
+
+    assert.throws(
+      () => validateEnvEntry('LLM_FAST_MODEL', 'deepseek-chat\tINJECTED'),
+      (err: unknown) => err instanceof EnvValidationError,
+      'validateEnvEntry must reject TAB (U+0009) control char'
+    );
 
     const badTypeRes = await req<{ error: string }>('/api/settings/llm', {
       method: 'PUT',
@@ -678,7 +691,7 @@ async function run() {
     );
 
     console.log(
-      `[PASS] 9. Security & Review Regressions verified (B1 .env injection=400, B2 Tier2 noise=${noisyScore.avgScore}<76 filtered / signal=${signalScore.avgScore}>=76 passed, H6 lastPushDate clean, H7 cross-org push=403)`
+      `[PASS] 9. Security & Review Regressions verified (B1 .env newline/TAB=400, B2 Tier2 noise=${noisyScore.avgScore}<76 filtered / signal=${signalScore.avgScore}>=76 passed, H6 lastPushDate clean, H7 cross-org push=403)`
     );
     console.log('\nALL E2E CHECKS PASSED SUCCESSFULLY!');
   } finally {

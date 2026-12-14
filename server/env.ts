@@ -32,8 +32,8 @@ export function loadDotEnv(): void {
 }
 
 const ENV_KEY_PATTERN = /^[A-Z0-9_]+$/;
-// Reject CR, LF, NUL, and other ASCII control chars to prevent .env newline injection
-const ENV_VALUE_CONTROL_CHARS = /[\r\n\0\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+// Reject all ASCII control chars (including CR, LF, NUL, and TAB) to prevent .env injection
+const ENV_VALUE_CONTROL_CHARS = /[\x00-\x1f\x7f]/;
 
 export class EnvValidationError extends Error {
   constructor(message: string) {

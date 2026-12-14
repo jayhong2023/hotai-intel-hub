@@ -3,7 +3,7 @@ import { loadDotEnv, saveEnvVars, hasEnvFile, EnvValidationError } from '../env.
 // Ensure .env is loaded before reading process.env
 loadDotEnv();
 
-const CONTROL_CHARS_RE = /[\r\n\0\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
 
 export class LlmConfigValidationError extends Error {
   constructor(message: string) {
