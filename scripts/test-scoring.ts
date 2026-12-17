@@ -566,8 +566,9 @@ async function run() {
     ]) {
       assert.ok(pgSql.includes(`CREATE INDEX IF NOT EXISTS ${idx}`), `PG schema missing index ${idx}`);
     }
-    // All 8 RLS tables have ENABLE ROW LEVEL SECURITY + DROP POLICY IF EXISTS + CREATE POLICY
+    // RLS tables have ENABLE ROW LEVEL SECURITY + DROP POLICY IF EXISTS + CREATE POLICY
     for (const [table, policy] of [
+      ['tenants', 'tenant_isolation_tenants'],
       ['organizations', 'tenant_isolation_orgs'],
       ['lenses', 'tenant_isolation_lenses'],
       ['sources', 'tenant_or_global_sources'],

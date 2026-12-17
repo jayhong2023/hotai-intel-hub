@@ -223,8 +223,11 @@ CREATE INDEX IF NOT EXISTS idx_pg_push_logs_created ON push_logs(created_at DESC
 
 -- ============================================================
 -- 多租户行级安全隔离 (Row-Level Security)
--- 应用层每次查询前执行: SET LOCAL app.current_tenant_id = '<tenant_id>';
+-- 由可信服务在事务内按已认证身份设置 SET LOCAL app.current_tenant_id 和
+-- SET LOCAL app.current_org_id。普通连接不得使用表所有者、超级用户或 BYPASSRLS。
+-- 租户与组织的开通、公共池写入由独立的管理连接完成。
 -- ============================================================
+ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE organizations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE lenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sources ENABLE ROW LEVEL SECURITY;
@@ -234,34 +237,80 @@ ALTER TABLE org_perspectives ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_channels ENABLE ROW LEVEL SECURITY;
 ALTER TABLE push_logs ENABLE ROW LEVEL SECURITY;
 
+-- SET LOCAL 在事务结束后可能留下空串。公共池标识也不能作为可写租户。
+CREATE OR REPLACE FUNCTION hotai_current_tenant() RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT NULLIF(NULLIF(current_setting('app.current_tenant_id', true), ''), '__global__')
+$$;
+
+DROP POLICY IF EXISTS tenant_isolation_tenants ON tenants;
+CREATE POLICY tenant_isolation_tenants ON tenants FOR SELECT
+  USING (id = hotai_current_tenant());
+
+-- 组织目录在租户内共享，用于父级策略和上报。
 DROP POLICY IF EXISTS tenant_isolation_orgs ON organizations;
-CREATE POLICY tenant_isolation_orgs ON organizations
-  USING (tenant_id = current_setting('app.current_tenant_id', true));
+CREATE POLICY tenant_isolation_orgs ON organizations FOR SELECT
+  USING (tenant_id = hotai_current_tenant());
+
+CREATE OR REPLACE FUNCTION hotai_current_org() RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT id FROM public.organizations
+  WHERE id = NULLIF(current_setting('app.current_org_id', true), '')
+    AND tenant_id = hotai_current_tenant()
+$$;
+
+CREATE OR REPLACE FUNCTION hotai_inherited_org() RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT parent_id FROM public.organizations WHERE id = hotai_current_org() AND inherit_parent_policies
+$$;
 
 DROP POLICY IF EXISTS tenant_isolation_lenses ON lenses;
 CREATE POLICY tenant_isolation_lenses ON lenses
-  USING (tenant_id = current_setting('app.current_tenant_id', true));
+  USING (tenant_id = hotai_current_tenant() AND org_id = hotai_current_org());
+DROP POLICY IF EXISTS inherited_lenses ON lenses;
+CREATE POLICY inherited_lenses ON lenses FOR SELECT
+  USING (tenant_id = hotai_current_tenant() AND org_id = hotai_inherited_org());
 
 DROP POLICY IF EXISTS tenant_or_global_sources ON sources;
-CREATE POLICY tenant_or_global_sources ON sources
-  USING (tenant_id = '__global__' OR tenant_id = current_setting('app.current_tenant_id', true));
+CREATE POLICY tenant_or_global_sources ON sources FOR SELECT
+  USING (tenant_id = '__global__' OR (tenant_id = hotai_current_tenant() AND org_id = hotai_inherited_org()));
+DROP POLICY IF EXISTS tenant_sources ON sources;
+CREATE POLICY tenant_sources ON sources
+  USING (tenant_id = hotai_current_tenant() AND (org_id IS NULL OR org_id = hotai_current_org()));
 
 DROP POLICY IF EXISTS tenant_or_global_events ON events;
-CREATE POLICY tenant_or_global_events ON events
-  USING (tenant_scope = '__global__' OR tenant_scope = current_setting('app.current_tenant_id', true));
+CREATE POLICY tenant_or_global_events ON events FOR SELECT
+  USING (tenant_scope = '__global__');
+DROP POLICY IF EXISTS tenant_events ON events;
+CREATE POLICY tenant_events ON events
+  USING (tenant_scope = hotai_current_tenant());
 
 DROP POLICY IF EXISTS tenant_or_global_event_articles ON event_articles;
-CREATE POLICY tenant_or_global_event_articles ON event_articles
-  USING (tenant_scope = '__global__' OR tenant_scope = current_setting('app.current_tenant_id', true));
+CREATE POLICY tenant_or_global_event_articles ON event_articles FOR SELECT
+  USING (tenant_scope = '__global__' AND EXISTS (
+    SELECT FROM events e WHERE e.id = event_id AND e.tenant_scope = '__global__'
+  ));
+DROP POLICY IF EXISTS tenant_event_articles ON event_articles;
+CREATE POLICY tenant_event_articles ON event_articles
+  USING (tenant_scope = hotai_current_tenant() AND EXISTS (
+    SELECT FROM events e WHERE e.id = event_id AND e.tenant_scope = event_articles.tenant_scope
+  ));
 
 DROP POLICY IF EXISTS tenant_isolation_perspectives ON org_perspectives;
 CREATE POLICY tenant_isolation_perspectives ON org_perspectives
-  USING (tenant_id = current_setting('app.current_tenant_id', true));
+  USING (tenant_id = hotai_current_tenant() AND org_id = hotai_current_org())
+  WITH CHECK (tenant_id = hotai_current_tenant() AND org_id = hotai_current_org()
+    AND EXISTS (SELECT FROM events e WHERE e.id = event_id)
+    AND EXISTS (SELECT FROM lenses l WHERE l.id = lens_id AND l.org_id = org_perspectives.org_id)
+    AND (escalated_to_org_id IS NULL OR EXISTS (SELECT FROM organizations o WHERE o.id = escalated_to_org_id)));
+DROP POLICY IF EXISTS escalated_perspectives ON org_perspectives;
+CREATE POLICY escalated_perspectives ON org_perspectives FOR SELECT
+  USING (tenant_id = hotai_current_tenant() AND escalated_to_org_id = hotai_current_org());
 
 DROP POLICY IF EXISTS tenant_isolation_push ON push_channels;
 CREATE POLICY tenant_isolation_push ON push_channels
-  USING (tenant_id = current_setting('app.current_tenant_id', true));
+  USING (tenant_id = hotai_current_tenant() AND org_id = hotai_current_org());
 
 DROP POLICY IF EXISTS tenant_isolation_push_logs ON push_logs;
 CREATE POLICY tenant_isolation_push_logs ON push_logs
-  USING (tenant_id = current_setting('app.current_tenant_id', true));
+  USING (tenant_id = hotai_current_tenant() AND org_id = hotai_current_org());

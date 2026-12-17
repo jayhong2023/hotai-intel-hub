@@ -50,6 +50,32 @@ npm test                # = npx tsx scripts/test-dedupe.ts
 npm run typecheck       # = tsc --noEmit
 ```
 
+## PostgreSQL 隔离验证
+
+当前服务端只使用 SQLite，设置 `DATABASE_URL` 不会切换数据库。下面的 Bash 命令在独立容器中初始化 PostgreSQL 16，再重放 schema 并运行 SQL 测试。数据只写入内存，不发布端口。
+
+```bash
+(
+  set -eu
+  cid=$(docker run -d --rm --network none --tmpfs /var/lib/postgresql/data:rw,size=512m \
+    -e POSTGRES_USER=hotai -e POSTGRES_DB=hotai_intel -e POSTGRES_PASSWORD=local_test_only \
+    -v "$PWD/db/postgres_rls_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro" \
+    pgvector/pgvector:pg16)
+  trap 'docker rm -fv "$cid" >/dev/null' EXIT
+  for i in {1..90}; do
+    docker exec "$cid" pg_isready -q -h 127.0.0.1 -U hotai -d hotai_intel && break
+    if [ "$i" = 90 ]; then docker logs "$cid"; exit 1; fi
+    sleep 1
+  done
+  docker exec -i "$cid" psql -X -v ON_ERROR_STOP=1 -U hotai -d hotai_intel \
+    -f /docker-entrypoint-initdb.d/01-schema.sql -f - < scripts/test-postgres.sql
+)
+```
+
+测试以初始化账号建表和造数，再切换到非表所有者、无 `BYPASSRLS` 的角色，最后回滚。应用接入时应由可信服务验证身份，在每个事务内通过 `SET LOCAL` 设置 `app.current_tenant_id` 和 `app.current_org_id`。这些参数可以由数据库客户端自行设置，不应向终端用户开放该连接，也不要使用 Compose 的初始化超级用户作为应用账号。
+
+租户内共享组织目录、租户级信源和事件。组织私有数据按组织隔离，允许读取已启用继承的直属上级策略和信源，以及明确上报给本组织的视角。公共池对普通角色只读。已有数据卷不会自动重跑初始化脚本。
+
 ## 环境变量说明（参考 `.env.example`）
 复制 `.env.example` 为 `.env` 后按需填入：
 - `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_FAST_MODEL` / `LLM_STRONG_MODEL`：OpenAI 兼容大模型网关（留空时自动使用零 Key 启发式引擎）。
