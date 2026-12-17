@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AIHot 设计预览与完整方案</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--foreground,#171717);background:var(--background,#fff);line-height:1.6;font-size:14px}
+  h1{font-size:20px;margin:0 0 2px}
+  h2{font-size:16px;margin:22px 0 10px;padding-left:8px;border-left:3px solid var(--primary,#2563eb)}
+  p{margin:6px 0}
+  .sub{color:var(--muted-foreground,#737373);margin:0 0 14px;font-size:12px}
+  .tabs{display:flex;gap:8px;margin:14px 0}
+  .tabs label{padding:6px 14px;border:1px solid var(--border,#e5e5e5);border-radius:var(--radius,8px);cursor:pointer;background:var(--card,#fff);color:var(--card-foreground,#171717);font-weight:600}
+  .tabs input{display:none}
+  #t1:checked~.panel .p1, #t2:checked~.panel .p2{display:block}
+  .panel>div{display:none}
+  .mock{background:var(--card,#fafafa);border:1px solid var(--border,#e5e5e5);border-radius:var(--radius,10px);padding:16px;margin-top:10px}
+  .appbar{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-radius:8px;background:linear-gradient(90deg,#1e3a8a,#2563eb);color:#fff}
+  .appbar .brand{font-weight:800;font-size:15px}
+  .appbar .badge{font-size:11px;opacity:.9;margin-left:8px}
+  .appbar .meta{font-size:11px;opacity:.9}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}
+  .kpi{border:1px solid var(--border,#e5e5e5);border-radius:10px;padding:10px 12px;background:var(--background,#fff)}
+  .kpi .n{font-size:20px;font-weight:800;color:var(--primary,#2563eb)}
+  .kpi .l{font-size:11px;color:var(--muted-foreground,#737373)}
+  .grid2{display:grid;grid-template-columns:1.15fr .85fr;gap:12px;margin-top:12px}
+  @media(max-width:720px){.grid2{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}}
+  .card{border:1px solid var(--border,#e5e5e5);border-radius:10px;padding:12px;background:var(--background,#fff)}
+  .card .tt{font-weight:700;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
+  .card .tt .tag{font-size:10px;padding:1px 8px;border-radius:99px;background:var(--secondary,#f4f4f5);color:var(--secondary-foreground,#171717)}
+  .concl{display:flex;gap:8px;padding:7px 0;border-bottom:1px dashed var(--border,#e5e5e5);font-size:13px}
+  .concl:last-child{border-bottom:none}
+  .concl .no{width:18px;height:18px;border-radius:99px;background:var(--primary,#2563eb);color:#fff;font-size:11px;font-weight:700;text-align:center;line-height:18px;flex:none;margin-top:2px}
+  .concl .src{font-size:10px;color:var(--muted-foreground,#737373)}
+  .bar{display:grid;grid-template-columns:110px 1fr 42px;gap:8px;align-items:center;margin:5px 0;font-size:12px}
+  .bar .tr{height:10px;border-radius:99px;background:var(--secondary,#f4f4f5);overflow:hidden}
+  .bar .tr i{display:block;height:100%;border-radius:99px}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--border,#e5e5e5)}
+  th{color:var(--muted-foreground,#737373);font-weight:600}
+  .ok{color:#16a34a;font-weight:600}
+  .feishu{width:320px;max-width:100%;margin:0 auto;border:1px solid var(--border,#e5e5e5);border-radius:10px;overflow:hidden;background:var(--background,#fff);font-size:12px}
+  .feishu .fh{padding:10px 12px;color:#fff}
+  .feishu .fh .t1{font-weight:800;font-size:13px}
+  .feishu .fh .t2{font-size:10px;opacity:.92}
+  .feishu .fb{padding:10px 12px}
+  .feishu .fb .c{display:flex;gap:6px;margin:6px 0;font-size:12px;align-items:flex-start}
+  .feishu .fb .c .no{width:16px;height:16px;font-size:10px;line-height:16px;border-radius:99px;background:#2563eb;color:#fff;text-align:center;flex:none;margin-top:2px}
+  .feishu hr{border:none;border-top:1px solid var(--border,#e5e5e5);margin:8px 0}
+  .feishu .note{font-size:10px;color:var(--muted-foreground,#737373)}
+  .feishu .btns{display:flex;gap:8px;padding:0 12px 12px}
+  .feishu .btn{flex:1;text-align:center;padding:6px 0;border-radius:6px;font-size:12px}
+  .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+  @media(max-width:720px){.steps{grid-template-columns:1fr}}
+  .step{border:1px solid var(--border,#e5e5e5);border-radius:10px;padding:10px;background:var(--background,#fff)}
+  .step .sn{font-size:11px;font-weight:800;color:var(--primary,#2563eb)}
+  .step .st{font-weight:700;font-size:13px;margin:2px 0}
+  .step .sd{font-size:11px;color:var(--muted-foreground,#737373)}
+  ul{margin:4px 0;padding-left:20px}
+  li{margin:3px 0}
+  .pill{display:inline-block;font-size:10px;padding:1px 8px;border-radius:99px;margin-right:6px;font-weight:600}
+  .p-done{background:#dcfce7;color:#166534}
+  .p-next{background:#dbeafe;color:#1e40af}
+  .p-hold{background:#fef3c7;color:#92400e}
+  .box{border:1px solid var(--border,#e5e5e5);border-radius:10px;padding:12px;background:var(--card,#fafafa);margin-top:10px}
+  .flow{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0;font-size:12px}
+  .flow span{border:1px solid var(--border,#e5e5e5);border-radius:8px;padding:4px 10px;background:var(--background,#fff);font-weight:600}
+  .flow b{color:var(--muted-foreground,#737373)}
+  .note{font-size:11px;color:var(--muted-foreground,#737373)}
+</style>
+</head>
+<body>
+<input type="radio" name="tab" id="t1" checked><input type="radio" name="tab" id="t2">
+<div class="tabs"><label for="t1">① 前端 Demo 预览（设计稿级）</label><label for="t2">② 完整方案文档</label></div>
+
+<div class="panel">
+<div class="p1">
+  <h1>AIHot 情报站 · 个人版首页 Demo</h1>
+  <p class="sub">设计稿级预览：与真实站点同构（真实站点已在 <b>http://127.0.0.1:3001</b> 运行，可打开比对实际实现）</p>
+
+  <div class="mock">
+    <div class="appbar"><div><span class="brand">AIHOT</span><span class="badge">个人情报雷达 · personal_ai_radar_v1</span></div><div class="meta">2026-12-17 周三 · 信源 36 · 主题 7 · 定时 08:30</div></div>
+    <div class="kpis">
+      <div class="kpi"><div class="n">48</div><div class="l">今日收录（三键去重后）</div></div>
+      <div class="kpi"><div class="n">12</div><div class="l">通过门槛·高信号</div></div>
+      <div class="kpi"><div class="n">7/7</div><div class="l">主题覆盖</div></div>
+      <div class="kpi"><div class="n">08:30</div><div class="l">下次定时出报（北京）</div></div>
+    </div>
+
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <div class="tt"><span>今日核心结论 <span class="tag">最多 3 条</span></span><span class="tag">T1 优先</span></div>
+          <div class="concl"><span class="no">1</span><div>OpenAI 发布 gpt-oss 开源权重，20B/120B 均支持本地部署与商业微调<div class="src">openai.com/news · Tier1 · 2 小时前</div></div></div>
+          <div class="concl"><span class="no">2</span><div>Anthropic 推出 Agent Skills 市场，社区技能可直接挂载到 Claude Code<div class="src">anthropic.com/news · Tier1 · 5 小时前</div></div></div>
+          <div class="concl"><span class="no">3</span><div>程序化交易新规征求意见：报备范围与风控要求进一步收紧<div class="src">上交所 · Tier2 · 6 小时前</div></div></div>
+        </div>
+        <div class="card">
+          <div class="tt"><span>主题分布（7 大主题词表打分）</span><span class="tag">HIGH_SIGNAL_TERMS 词边界匹配</span></div>
+          <div class="bar"><span>AI 前沿/模型</span><div class="tr"><i style="width:28%;background:var(--chart-1,#2563eb)"></i></div><span>28%</span></div>
+          <div class="bar"><span>Agent/工具链</span><div class="tr"><i style="width:22%;background:var(--chart-2,#16a34a)"></i></div><span>22%</span></div>
+          <div class="bar"><span>消费级出海</span><div class="tr"><i style="width:15%;background:var(--chart-3,#f59e0b)"></i></div><span>15%</span></div>
+          <div class="bar"><span>A 股量化</span><div class="tr"><i style="width:12%;background:var(--chart-4,#db2777)"></i></div><span>12%</span></div>
+          <div class="bar"><span>珠宝数字化</span><div class="tr"><i style="width:9%;background:var(--chart-5,#7c3aed)"></i></div><span>9%</span></div>
+          <div class="bar"><span>组织/Ontology</span><div class="tr"><i style="width:8%;background:#0891b2"></i></div><span>8%</span></div>
+          <div class="bar"><span>个人 IP/内容</span><div class="tr"><i style="width:6%;background:#64748b"></i></div><span>6%</span></div>
+        </div>
+        <div class="card">
+          <div class="tt"><span>信源健康（抽查实测口径）</span><span class="tag">36 源 · 连接器避坑已内置</span></div>
+          <table>
+            <tr><th>信源</th><th>类型</th><th>Tier</th><th>最近状态</th></tr>
+            <tr><td>arXiv cs.LG / cs.CL / cs.SE / cs.AI RSS</td><td>rss</td><td>1</td><td class="ok">200 OK · 2 分钟前</td></tr>
+            <tr><td>OpenAI News RSS</td><td>rss</td><td>1</td><td class="ok">200 OK（4MB 上限）</td></tr>
+            <tr><td>aihot.news</td><td>rss</td><td>1</td><td class="ok">200 OK（强制 gzip, br）</td></tr>
+            <tr><td>Mistral News</td><td>rss</td><td>1</td><td class="ok">200 OK（按内容解析 XML）</td></tr>
+            <tr><td>GitHub Releases API（codex/mcp 等）</td><td>api</td><td>2</td><td class="ok">200 OK · 30 分钟前</td></tr>
+          </table>
+          <p class="note">已剔除死源（36kr/feed 等）；极客公园/少数派/RSSHub 公网仍不可用，列为待替换。</p>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <div class="tt"><span>飞书卡片预览（5 段式规范）</span><span class="tag">Dry-Run + HMAC-SHA256 已验</span></div>
+          <div class="feishu">
+            <div class="fh" style="background:linear-gradient(90deg,#1e3a8a,#2563eb)"><span class="t1">AI 情报雷达 · 2026-12-17</span><br><span class="t2">[个人] · 主题覆盖 7/7 · 收录 48 条</span></div>
+            <div class="fb">
+              <div class="c"><span class="no">1</span><span>OpenAI 发布 gpt-oss 开源权重，本地部署门槛再降</span></div>
+              <div class="c"><span class="no">2</span><span>Agent Skills 市场上线，社区技能即挂即用</span></div>
+              <div class="c"><span class="no">3</span><span>程序化交易新规征求意见，风控要求收紧</span></div>
+              <hr>
+              <div class="note">边界提示：本卡为自动生成情报摘要，仅作参考，不构成投资建议。</div>
+            </div>
+            <div class="btns"><div class="btn" style="background:var(--primary,#2563eb);color:#fff">查看全文</div><div class="btn" style="border:1px solid var(--border,#e5e5e5)">管理订阅</div></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="tt"><span>纯净个人零干扰模式</span><span class="tag">已实现</span></div>
+          <ul>
+            <li>仅 1 个个人空间 + 1 个角色时，自动隐藏多租户管理栏。</li>
+            <li>个人 lens 读单一事实源 preset，切模式幂等回填不打架。</li>
+            <li>无 LLM Key 时走启发式打分兜底（Tier 门槛 + 高信号词表）。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="steps">
+      <div class="step"><div class="sn">STEP 1 · 选行业</div><div class="st">内置企业 Preset</div><div class="sd">enterprise_retail_jewelry_ctf_v1（珠宝零售示例），一键载入共享事实底座，免重爬重算。</div></div>
+      <div class="step"><div class="sn">STEP 2 · 选角色</div><div class="st">3 必选 + 1 可选角色</div><div class="sd">商品企划 / 市场洞察 / 供应链 + 可选投资分析；每角色一个 Lens（关键词/实体/红线词）。</div></div>
+      <div class="step"><div class="sn">STEP 3 · 换品牌</div><div class="st">5 秒替换实体词</div><div class="sd">品牌/产品实体词全局替换；演示单群模式 vs 生产分群模式。</div></div>
+    </div>
+    <p class="note">B 端视角：Tenant → Org/Role → Lens，一套代码两套视角；PG 16 + RLS 9 表 14 策略已验证隔离。</p>
+  </div>
+</div>
+
+<div class="p2">
+  <h1>AIHot（hotai-intel-hub）完整方案</h1>
+  <p class="sub">产品负责人方案文档 · 2026-12-17 · 仓库 main HEAD 7d792ce · 供预览拍板</p>
+
+  <h2>1. 定位与目标</h2>
+  <div class="box">
+    <ul>
+      <li><b>先交付</b>：可日常自用的个人版 AI 情报站 MVP —— Web 站每日自动出报（飞书推送按主人指示暂缓接入）。</li>
+      <li><b>底层保留</b>：面向 B 端企业与多角色的 1 分钟快速配置能力（一套代码、两套视角：Tenant → Org/Role → Lens）。</li>
+      <li><b>一句话价值</b>：把「散落在 36 个一手信源的 AI/行业动态」自动变成「每天 3 条核心结论 + 主题分布 + 可回溯原文」的个人情报雷达；企业换行业/换角色 5 秒开箱。</li>
+    </ul>
+  </div>
+
+  <h2>2. 用户与场景</h2>
+  <div class="box">
+    <table>
+      <tr><th>视角</th><th>用户</th><th>场景</th><th>形态</th></tr>
+      <tr><td>个人（先交付）</td><td>主人自己</td><td>每天 08:30 看当日 AI/量化/出海/珠宝情报，追一手原文</td><td>本地 Web 站 + 定时出报</td></tr>
+      <tr><td>B 端（底层预留）</td><td>企业（如珠宝零售 CTF）</td><td>按行业 preset + 角色 Lens 快速搭全员情报站，分群推送</td><td>多租户多角色 + 分群卡片</td></tr>
+    </table>
+  </div>
+
+  <h2>3. 信息架构与页面清单</h2>
+  <div class="box">
+    <ul>
+      <li><b>个人模式（纯净零干扰）</b>：今日总览（核心结论/主题分布/信源健康）· 情报流（按主题筛选、回溯原文）· 信源管理（36 源开关/Tier）· 定时调度（08:30 防重）· 设置（LLM Key/启发式兜底）。</li>
+      <li><b>B 端模式</b>：租户管理 → 组织/角色 → Lens 配置 → 分群卡片 → Preset 3 步配置器。</li>
+      <li><b>飞书卡片（规范已定，未真实入群）</b>：Header 蓝/青/红 + 个人或 [角色名]、≤3 条核心结论、hr 分割无复杂表格、边界 note、2 个跳转按钮。</li>
+    </ul>
+  </div>
+
+  <h2>4. 核心流程（端到端）</h2>
+  <div class="box">
+    <div class="flow"><span>定时触发 08:30</span><b>→</b><span>36 源抓取（连接器避坑）</span><b>→</b><span>规范化</span><b>→</b><span>三键去重 + 48h Jaccard</span><b>→</b><span>主题/门槛打分</span><b>→</b><span>LLM 摘要（无 Key 启发式兜底）</span><b>→</b><span>Web 出报 + 卡片</span></div>
+    <p class="note">持久化 scheduler_config / scheduler_logs（北京 08:30 同日防重）；LLM 路由兼容 DeepSeek / 百炼 Qwen / OpenAI / 内网 Ollama。</p>
+  </div>
+
+  <h2>5. 已验证与边界（证据分级）</h2>
+  <div class="box">
+    <ul>
+      <li><span class="pill p-done">实测通过</span>36 信源（20 源 12-14 实测 200 OK + 16 补盲源）；三键去重；7 主题词门槛；Cron+卡片 Dry-Run+加签；纯净个人模式；B 端 3 步 Preset；PG 16 + RLS 容器级验证（12-17 修复 4 类越权缺陷，tsc/test 24/build/e2e 全过）。</li>
+      <li><span class="pill p-hold">暂缓</span>真实飞书入群联调（等主人恢复意愿 + 提供 Key/Webhook）。</li>
+      <li><span class="pill p-next">待做</span>服务端接 PG 驱动（当前仅 SQLite，DATABASE_URL 不切库）；信源健康持续监控；宿主机虚拟化排查（Docker Desktop 不可用根因）。</li>
+    </ul>
+  </div>
+
+  <h2>6. 里程碑计划（A–D）</h2>
+  <div class="box">
+    <table>
+      <tr><th>线</th><th>内容</th><th>输出/验收</th><th>估时</th></tr>
+      <tr><td>A 技术收尾</td><td>服务端接入 PostgreSQL（切库 + RLS 应用层生效）</td><td>切库后全量测试通过</td><td>0.5–1 天</td></tr>
+      <tr><td>B 产品主线</td><td>个人版日常自用化（常驻/自启 + 每日出报 + 信源健康周检）</td><td>每天打开 3001 即有当日情报</td><td>1–2 天</td></tr>
+      <tr><td>C 渠道恢复</td><td>真实飞书入群联调</td><td>每日卡片真实入群</td><td>配置到位后半小时</td></tr>
+      <tr><td>D 商业化验证</td><td>B 端珠宝 preset 多角色演示 + 配置体验评估</td><td>演示录屏 + 定价/推广草案</td><td>1 天</td></tr>
+    </table>
+    <p class="note">推荐顺序：B → A → C（等你给密钥）→ D；A/B 交叠多，串行避免两个 worker 同改仓库。</p>
+  </div>
+
+  <h2>7. 待主人拍板</h2>
+  <div class="box">
+    <ul>
+      <li>① 设计方向是否跑偏：个人版首页 + 卡片规范 + B 端 3 步配置，是否符合预期？（真实站点在 127.0.0.1:3001 可对比）</li>
+      <li>② 先开哪条线：A / B / C / D，或调整优先级。</li>
+      <li>③ 信源范围：36 源是否够用，量化/出海/珠宝占比是否需要调。</li>
+    </ul>
+  </div>
+</div>
+</div>
+</body>
+</html>
